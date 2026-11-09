@@ -48,7 +48,7 @@ Remove resolved or superseded problems from the current task except for residual
 
 **Knowledge:** a conclusion that genuinely helps a future decision or recovery, with its conditions, uncertainty and useful source links. Reusable constraints, pitfalls, failure causes and design decisions belong here only when they meet that test, not as an entire task history. Temporary task state belongs in the task. Detailed trials, timestamps, logs and measurements stay in linked reports; do not create a report merely to relocate redundant prose.
 
-Search before creating and prefer updating an existing home. Do not duplicate code, documentation or another record. Replace refuted explanations rather than adding a supersession ladder. Retain a failed approach only when its conditions and failure reason help avoid repeating it. Preserve unresolved risks without guessing their cause.
+Search before creating and prefer updating an existing home. Do not duplicate code, documentation or another record. Replace refuted explanations rather than adding a supersession ladder. Retain a failed approach only when its conditions and failure reason help avoid repeating it. Preserve unresolved risks without guessing their cause; do not label an observation unresolved when available evidence explains it.
 
 Ask what future decision each knowledge candidate improves; passing tests or status changes alone are not learnings. Group available useful candidates within the delegated pass. Honor explicit retention requests and preserve important confirmed findings while blocked or in progress; do not wait for done. Use an existing reliable home or link when appropriate, but never assume unread knowledge already contains them.
 
