@@ -16,6 +16,7 @@ import {
   createMemoryReviewTool,
   createMemoryOverviewTool,
   createMemoryConsolidationTool,
+  createMemoryUpgradeTool,
   createAgentPromoteTool,
 } from "./tools"
 import { buildSkillActivationBlock } from "./skill-activation"
@@ -109,6 +110,7 @@ export default Plugin.define({
       createMemoryReviewTool(ctx.location.project.canonical),
       createMemoryOverviewTool(ctx.location.project.canonical),
       createMemoryConsolidationTool(ctx.location.project.canonical, memoryConsolidator),
+      createMemoryUpgradeTool(ctx.location.project.canonical),
       gitingestTool,
       pdfToMarkdownTool,
       listChildSessionsTool,

@@ -108,7 +108,7 @@ describe("plugin setup", () => {
     await state.start()
     expect([...state.tools.keys()].sort()).toEqual([
       "agent-promote", "gitingest", "knowledge", "list-child-sessions", "memory-backup", "memory-consolidation", "memory-overview",
-      "memory-review", "orchestrator-status", "pdf-to-markdown", "session-context",
+      "memory-review", "memory-upgrade", "orchestrator-status", "pdf-to-markdown", "session-context",
       "start-orchestrator-loop", "stop-orchestrator-loop", "task-board",
     ])
   })

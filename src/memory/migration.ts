@@ -42,17 +42,23 @@ function originalLabel(title: string, value: unknown, maximum: number): string {
   return typeof value === "string" && Array.from(value).length > maximum ? section(title, value) : ""
 }
 
-export function initializeMemory(database: SqliteDatabase, path?: string, readonly = false): string | null {
+export function initializeMemory(database: SqliteDatabase, path?: string, readonly = false, expectedSchemaVersion?: number): string | null {
   if (readonly) {
     const version = Number(asRecord(database.prepare("PRAGMA user_version").get()).user_version)
-    if (version !== MEMORY_SCHEMA_VERSION) throw new Error("A read requires the current memory schema; upgrade it separately before reading")
+    if (version !== MEMORY_SCHEMA_VERSION) throw new Error("A read requires the current memory schema; use memory-upgrade status and obtain an explicit upgrade before reading")
     return null
   }
   database.exec("BEGIN IMMEDIATE")
   try {
     const version = Number(asRecord(database.prepare("PRAGMA user_version").get()).user_version)
+    if (expectedSchemaVersion !== undefined && version !== expectedSchemaVersion) {
+      throw new Error(`Memory schema changed: expected ${expectedSchemaVersion}, current ${version}; inspect memory-upgrade status`)
+    }
     if (version > MEMORY_SCHEMA_VERSION) throw new Error(`Unsupported memory schema version: ${version}`)
     const columns = database.prepare("PRAGMA table_info(tasks)").all().map((row) => asRecord(row).name)
+    if (expectedSchemaVersion !== undefined && (version !== 4 || columns.includes("objective") || !columns.includes("description"))) {
+      throw new Error("Explicit consolidation upgrade requires the schema 4 task layout")
+    }
     let savedBackup: string | null = null
     if (columns.includes("objective")) {
       savedBackup = backupDatabase(database, path ?? "", "pre-simple").path
@@ -99,6 +105,9 @@ export function initializeMemory(database: SqliteDatabase, path?: string, readon
     if (version < 5) {
       if (version === 4) savedBackup = backupDatabase(database, path ?? "", "pre-consolidation").path
       database.exec(CONSOLIDATION_SCHEMA)
+    }
+    if (version === 4 && asRecord(database.prepare("PRAGMA integrity_check").get()).integrity_check !== "ok") {
+      throw new Error("Memory upgrade integrity verification failed; transaction rolled back")
     }
     database.exec("COMMIT")
     return savedBackup

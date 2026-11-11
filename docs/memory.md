@@ -330,6 +330,7 @@ the inventory reports a blocker instead of creating or migrating a store.
 | `memory-review` | `page` | Read-only inventory: `knowledgeCount`, `topicCount`, `topics` and `nextPage` |
 | `memory-backup` | none | Manager-only verified standalone backup; returns `path` and `bytes` |
 | `memory-consolidation` | `status`, `start`, `include`, `ack`, `finish`, `cancel` | Targeted experiment; manager-only include/ack/finish require its bound token/session, ack also requires expectedVersion |
+| `memory-upgrade` | `status`, `upgrade` | Read-only schema diagnosis; manager-only explicit 4-to-5 activation requires expectedSchemaVersion: 4 and creates a verified backup |
 
 `task-board`, `knowledge` and `memory-overview` return Markdown; their write actions return
 JSON receipts. `expectedVersion` guards updates. Task lists filter by `status`; knowledge
@@ -347,6 +348,21 @@ The first ordinary write to schema 4 creates a verified `memory.db.pre-consolida
 before adding empty consolidation tracking transactionally. Record contents, IDs, versions, history
 and search are preserved. Reads and targeted edits never perform this upgrade. Earlier schemas
 receive the same tracking after their existing backed-up upgrade, without a second backup.
+
+If the store is schema-blocked, do not fabricate an ordinary save to trigger migration:
+
+1. Call `memory-upgrade` with `action: "status"`. This read-only diagnosis works on an existing
+   older store without opening ordinary record reads or creating a store/backup.
+2. Coordinate other writers and obtain explicit authorization for activation. Confirm schema 4;
+   older layouts or future schemas require a separate migration decision.
+3. The memory-manager calls `memory-upgrade` with `action: "upgrade", expectedSchemaVersion: 4`.
+   The version is checked inside `BEGIN IMMEDIATE`; a verified pre-upgrade backup is created
+   before adding empty tracking tables. Integrity is checked before commit. Failures roll back
+   the schema changes and retain any verified backup; stale requests do not repeat migration.
+4. Verify `memory-overview` and `memory-consolidation status` now work. Existing tasks, knowledge,
+   versions, history and search are unchanged; activation does not persist facts held only in
+   conversations. Counting starts at zero, not at an inferred historical debt. Wait for 30 useful
+   real mutations instead of generating artificial writes. Historical cleanup is separate.
 
 The first write to schema 2 creates a verified standalone
 `memory.db.pre-reliability-<unique-id>.bak` before adding history and search transactionally.

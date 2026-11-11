@@ -22,6 +22,7 @@ describe("bundled memory manager", () => {
     ["task-board", "allow"],
     ["memory-review", "allow"],
     ["memory-backup", "allow"],
+    ["memory-upgrade", "allow"],
     ["edit", "deny"],
     ["shell", "deny"],
     ["execute", "deny"],

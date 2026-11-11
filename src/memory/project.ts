@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { type MemoryWriter } from "./consolidation"
 import { assertSafeDirectory, assertSafeFile } from "./path-safety"
-import { openSqlite } from "./sqlite"
+import { openSqlite, type SqliteDatabase } from "./sqlite"
 import { MemoryStore } from "./store"
 
 export interface ProjectMemory {
@@ -10,7 +10,7 @@ export interface ProjectMemory {
   store: MemoryStore
 }
 
-export function openProjectMemory(directory: string, options: { readonly?: boolean; existing?: boolean; writer?: MemoryWriter } = {}): ProjectMemory {
+export function openProjectMemoryDatabase(directory: string, options: { readonly?: boolean; existing?: boolean } = {}): { path: string; database: SqliteDatabase } {
   if (!directory) throw new Error("A project directory is required")
   const root = realpathSync(directory)
   const memoryDirectory = join(root, ".opencode", "memory")
@@ -30,8 +30,17 @@ export function openProjectMemory(directory: string, options: { readonly?: boole
     assertSafeFile(root, `${path}-wal`)
     assertSafeFile(root, `${path}-shm`)
     assertSafeFile(root, `${path}-journal`)
-    const requireCurrentSchema = options.readonly || options.existing
-    return { path, store: new MemoryStore(database, path, requireCurrentSchema, options.writer) }
+    return { path, database }
+  } catch (error) {
+    database.close()
+    throw error
+  }
+}
+
+export function openProjectMemory(directory: string, options: { readonly?: boolean; existing?: boolean; writer?: MemoryWriter } = {}): ProjectMemory {
+  const { path, database } = openProjectMemoryDatabase(directory, options)
+  try {
+    return { path, store: new MemoryStore(database, path, options.readonly || options.existing, options.writer) }
   } catch (error) {
     database.close()
     throw error
