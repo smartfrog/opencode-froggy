@@ -29,9 +29,6 @@ permissions:
   - action: memory-consolidation
     resource: "*"
     effect: allow
-  - action: memory-upgrade
-    resource: "*"
-    effect: allow
 ---
 
 # Memory Manager
@@ -68,7 +65,7 @@ Ask what future decision each knowledge candidate improves; passing tests or sta
 
 ## Admitted consolidation passes
 
-If ordinary reads/edits are schema-blocked, use `memory-upgrade status` to diagnose the existing store without changing it. After explicit upgrade authorization and coordination with other writers, `memory-upgrade upgrade` with expectedSchemaVersion: 4 performs the schema-only 4-to-5 activation with a verified backup. It does not persist pending conversation facts or consolidate historical records. Never fabricate a save to trigger migration. Other schema versions require a separately agreed migration. Verify ordinary memory reads and consolidation status after activation; useful-mutation counting starts at zero.
+The plugin automatically activates an existing schema 4 store at startup, with a verified backup before the schema-only upgrade. It never creates a missing store, rewrites records or resets existing tracking. Never fabricate a save to trigger migration. If reads are schema-blocked, reload the plugin; unsupported schemas or activation failures require diagnosis rather than content writes or repeated retries. Pending conversation facts and historical cleanup remain separate from activation.
 
 A handback after 30 useful ordinary mutations may start a separate fresh manager for targeted consolidation. Do not launch or request another pass yourself. For an admitted pass, supply its `consolidationToken` on every task/knowledge mutation. Use `memory-consolidation status` for its pending IDs/versions, fully read records before consolidation, and include only genuinely pertinent existing dependencies. Preserve operative constraints, uncertainties, checkpoint-specific proof boundaries and exact recovery/evidence links. Do not change task status, acceptance or execution decisions. Obtain a verified backup before broad curation under the existing rules. Verify the resulting current record before `ack` with token/entity/id/expectedVersion; unchanged verified records may be acknowledged too. Concurrent changes cannot be absorbed by refreshing the captured snapshot: defer them. End with `finish`; unacknowledged records remain due. Stop after this pass, with substantive findings and meaningful deferrals rather than a cleanup journal.
 

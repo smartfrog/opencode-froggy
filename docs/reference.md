@@ -84,9 +84,9 @@ fresh manager may `include` existing dependencies, `ack` verified versions or `f
 Ordinary manager handbacks automatically check the threshold of 30 useful mutations. See
 [Targeted consolidation](memory.md#experimental-consolidation-every-30-useful-mutations).
 
-`memory-upgrade status` diagnoses an existing store even when normal reads are schema-blocked.
-After explicit authorization, the manager can `upgrade` with `expectedSchemaVersion: 4` to
-activate schema 5 with a verified backup, without writing any task or knowledge record.
+Schema 4-to-5 activation is automatic at plugin startup, with a verified backup and no record
+write. There is no migration tool. Missing stores remain missing; unsupported schemas or
+activation failures stop plugin initialization without silently changing records.
 
 The underlying record tools also support `get` with `offset`, `limit` and a continuation
 `version`, plus `history` (current + one previous version, or last saved content and a removal

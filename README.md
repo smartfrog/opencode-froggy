@@ -99,9 +99,9 @@ modified records and relevant dependencies, not a global audit. Concurrent chang
 consolidation writes do not retrigger the counter. Use `memory-consolidation status` to inspect
 admission, pending work or recovery needs. Savings are to be measured, not assumed.
 
-For an existing schema-blocked store, use `memory-upgrade status`, then an explicitly authorized
-manager-only schema 4-to-5 `upgrade` with a verified backup. No fabricated record save is needed;
-record contents and versions stay unchanged. See [Storage and upgrades](docs/memory.md#storage-and-upgrades).
+Existing schema 4 stores are automatically activated at plugin startup, with a verified backup
+and no record rewrite. No migration tool or fabricated save is needed; existing tracking is never
+reset. See [Storage and upgrades](docs/memory.md#storage-and-upgrades).
 
 ## Agents
 

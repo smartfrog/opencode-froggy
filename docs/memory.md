@@ -330,7 +330,6 @@ the inventory reports a blocker instead of creating or migrating a store.
 | `memory-review` | `page` | Read-only inventory: `knowledgeCount`, `topicCount`, `topics` and `nextPage` |
 | `memory-backup` | none | Manager-only verified standalone backup; returns `path` and `bytes` |
 | `memory-consolidation` | `status`, `start`, `include`, `ack`, `finish`, `cancel` | Targeted experiment; manager-only include/ack/finish require its bound token/session, ack also requires expectedVersion |
-| `memory-upgrade` | `status`, `upgrade` | Read-only schema diagnosis; manager-only explicit 4-to-5 activation requires expectedSchemaVersion: 4 and creates a verified backup |
 
 `task-board`, `knowledge` and `memory-overview` return Markdown; their write actions return
 JSON receipts. `expectedVersion` guards updates. Task lists filter by `status`; knowledge
@@ -344,25 +343,24 @@ across project worktrees. Schema 5 contains `tasks`, `knowledge`, bounded recove
 `memory_revisions`, a rebuildable FTS5 search index, and separate consolidation tracking metadata.
 Reports and conversation history remain separate. There is no background capture, embeddings or graph.
 
-The first ordinary write to schema 4 creates a verified `memory.db.pre-consolidation-<unique-id>.bak`
-before adding empty consolidation tracking transactionally. Record contents, IDs, versions, history
-and search are preserved. Reads and targeted edits never perform this upgrade. Earlier schemas
-receive the same tracking after their existing backed-up upgrade, without a second backup.
+At plugin startup, an existing schema 4 store is automatically activated before memory tools
+are exposed. There is no migration tool or agent dispatch. The plugin creates and verifies a
+`memory.db.pre-consolidation-<unique-id>.bak`, then adds empty tracking tables inside
+`BEGIN IMMEDIATE` and checks integrity before commit. Record contents, IDs, versions, history
+and search are preserved. Failure rolls back schema changes, retains any verified backup and
+fails plugin initialization visibly; it does not fall back to a fabricated record save or retry loop.
 
-If the store is schema-blocked, do not fabricate an ordinary save to trigger migration:
+Missing stores are not created at startup. Current stores are inspected read-only without another
+backup or resetting their counters. Concurrent plugin copies share the canonical store: a copy
+finding that another has already activated it under the write lock does nothing. Unsupported
+older or future schemas are rejected unchanged; broader conversions/pruning require a separate
+migration decision. The existing legacy write-conversion code is not invoked by startup activation.
 
-1. Call `memory-upgrade` with `action: "status"`. This read-only diagnosis works on an existing
-   older store without opening ordinary record reads or creating a store/backup.
-2. Coordinate other writers and obtain explicit authorization for activation. Confirm schema 4;
-   older layouts or future schemas require a separate migration decision.
-3. The memory-manager calls `memory-upgrade` with `action: "upgrade", expectedSchemaVersion: 4`.
-   The version is checked inside `BEGIN IMMEDIATE`; a verified pre-upgrade backup is created
-   before adding empty tracking tables. Integrity is checked before commit. Failures roll back
-   the schema changes and retain any verified backup; stale requests do not repeat migration.
-4. Verify `memory-overview` and `memory-consolidation status` now work. Existing tasks, knowledge,
-   versions, history and search are unchanged; activation does not persist facts held only in
-   conversations. Counting starts at zero, not at an inferred historical debt. Wait for 30 useful
-   real mutations instead of generating artificial writes. Historical cleanup is separate.
+Ordinary reads, targeted edits and backup tools remain read-only with respect to schema activation.
+If an existing store becomes schema-blocked after startup, reload the plugin rather than fabricating
+a save. Activation does not persist facts held only in conversations or curate historical records.
+Tracking starts at zero for the newly activated store, without inferred historical debt. Existing
+tracking is never reset. Wait for 30 useful real mutations instead of generating artificial writes.
 
 The first write to schema 2 creates a verified standalone
 `memory.db.pre-reliability-<unique-id>.bak` before adding history and search transactionally.

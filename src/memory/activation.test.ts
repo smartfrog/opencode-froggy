@@ -1,14 +1,13 @@
 import { readFileSync, readdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "bun:test"
-import { openProjectMemory } from "../memory/project"
-import { openSqlite } from "../memory/sqlite"
+import { initializeMemory } from "./migration"
+import { activateProjectMemory, openProjectMemory } from "./project"
+import { openSqlite } from "./sqlite"
 import { createTemporaryDirectory } from "../test-fixtures/temporary-directory"
-import { createMemoryOverviewTool } from "./memory-overview"
-import { createMemoryUpgradeTool } from "./memory-upgrade"
+import { createMemoryOverviewTool } from "../tools/memory-overview"
 
 const directories: string[] = []
-const writer = { agent: "memory-manager", sessionID: "ses_upgrade" }
 
 function fixture(schema = 4) {
   const directory = createTemporaryDirectory("froggy-upgrade-")
@@ -29,27 +28,24 @@ function fixture(schema = 4) {
     PRAGMA user_version=${schema};
   `)
   database.close()
-  return { directory, path, before, tool: createMemoryUpgradeTool(directory) }
+  return { directory, path, before }
 }
 
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }) })
 
-describe("explicit memory activation", () => {
-  it("diagnoses a blocked schema without upgrading or creating a backup", async () => {
-    const { directory, path, tool } = fixture()
+describe("automatic memory activation", () => {
+  it("keeps ordinary reads read-only before plugin activation", async () => {
+    const { directory, path } = fixture()
     const bytes = readFileSync(path)
     const files = readdirSync(join(directory, ".opencode", "memory"))
     await expect(createMemoryOverviewTool(directory).execute({})).rejects.toThrow("current memory schema")
-    const status = JSON.parse((await tool.execute({ action: "status" }, {})).content)
-    expect(status).toMatchObject({ schemaVersion: 4, targetSchemaVersion: 5, upgradeAvailable: true })
     expect(readFileSync(path)).toEqual(bytes)
     expect(readdirSync(join(directory, ".opencode", "memory"))).toEqual(files)
   })
 
   it("upgrades without a fabricated record write and unblocks ordinary reads", async () => {
-    const { directory, path, before, tool } = fixture()
-    const result = JSON.parse((await tool.execute({ action: "upgrade", expectedSchemaVersion: 4 }, writer)).content)
-    expect(result).toMatchObject({ schemaVersion: 5, upgraded: true, pendingMutations: 0 })
+    const { directory, path, before } = fixture()
+    const result = activateProjectMemory(directory)!
     expect(result.backupPath).toContain("pre-consolidation")
     const backup = openSqlite(result.backupPath, true)
     try {
@@ -66,43 +62,47 @@ describe("explicit memory activation", () => {
     expect((await createMemoryOverviewTool(directory).execute({})).content).toContain(path)
   })
 
-  it.each(["plan", "orchestrator", "memory-reviewer"])("rejects upgrade by %s", async (agent) => {
-    const { path, tool } = fixture()
+  it.each([3, 6])("refuses unsupported schema %s without modifying it", (schema) => {
+    const { path, directory } = fixture(schema)
     const bytes = readFileSync(path)
-    await expect(tool.execute({ action: "upgrade", expectedSchemaVersion: 4 }, { agent, sessionID: "ses_reader" })).rejects.toThrow("Only memory-manager")
+    expect(() => activateProjectMemory(directory)).toThrow("Automatic activation")
     expect(readFileSync(path)).toEqual(bytes)
-  })
-
-  it("rejects a stale expected schema instead of creating another backup", async () => {
-    const { directory, tool } = fixture()
-    await tool.execute({ action: "upgrade", expectedSchemaVersion: 4 }, writer)
-    await expect(tool.execute({ action: "upgrade", expectedSchemaVersion: 4 }, writer)).rejects.toThrow("changed")
-    expect(readdirSync(join(directory, ".opencode", "memory")).filter((file) => file.endsWith(".bak"))).toHaveLength(1)
-  })
-
-  it("does not silently include history pruning in this schema-only upgrade", async () => {
-    const { path, directory, tool } = fixture(3)
-    await expect(tool.execute({ action: "upgrade", expectedSchemaVersion: 4 }, writer)).rejects.toThrow("changed")
-    const database = openSqlite(path, true)
-    try { expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 }) } finally { database.close() }
     expect(readdirSync(join(directory, ".opencode", "memory")).some((file) => file.endsWith(".bak"))).toBe(false)
   })
 
-  it("never creates a missing store", async () => {
+  it("does not create another backup or reset tracking on subsequent loads", () => {
+    const { directory } = fixture()
+    activateProjectMemory(directory)
+    const memory = openProjectMemory(directory)
+    memory.store.saveTask("new", { title: "Real mutation" })
+    memory.store.close()
+    expect(activateProjectMemory(directory)).toBeNull()
+    expect(readdirSync(join(directory, ".opencode", "memory")).filter((file) => file.endsWith(".bak"))).toHaveLength(1)
+    const check = openProjectMemory(directory, { readonly: true })
+    try { expect(check.store.consolidation.status().pendingMutations).toBe(1) } finally { check.store.close() }
+  })
+
+  it("accepts another plugin copy having already activated under the write lock", () => {
+    const { path, directory } = fixture()
+    activateProjectMemory(directory)
+    const database = openSqlite(path)
+    try { expect(initializeMemory(database, path, false, true)).toBeNull() } finally { database.close() }
+    expect(readdirSync(join(directory, ".opencode", "memory")).filter((file) => file.endsWith(".bak"))).toHaveLength(1)
+  })
+
+  it("never creates a missing store", () => {
     const directory = createTemporaryDirectory("froggy-no-upgrade-")
     directories.push(directory)
-    const tool = createMemoryUpgradeTool(directory)
-    await expect(tool.execute({ action: "status" }, {})).rejects.toThrow("No project memory")
-    await expect(tool.execute({ action: "upgrade", expectedSchemaVersion: 4 }, writer)).rejects.toThrow("No project memory")
+    expect(activateProjectMemory(directory)).toBeNull()
     expect(readdirSync(directory)).toEqual([])
   })
 
-  it("rolls back a failed activation and retains the verified original backup", async () => {
-    const { directory, path, tool } = fixture()
+  it("rolls back a failed activation and retains the verified original backup", () => {
+    const { directory, path } = fixture()
     const database = openSqlite(path)
     database.exec("CREATE TABLE memory_dirty (custom TEXT)")
     database.close()
-    await expect(tool.execute({ action: "upgrade", expectedSchemaVersion: 4 }, writer)).rejects.toThrow("already exists")
+    expect(() => activateProjectMemory(directory)).toThrow("already exists")
     const unchanged = openSqlite(path, true)
     try {
       expect(unchanged.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 })

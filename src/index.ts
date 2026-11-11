@@ -16,7 +16,6 @@ import {
   createMemoryReviewTool,
   createMemoryOverviewTool,
   createMemoryConsolidationTool,
-  createMemoryUpgradeTool,
   createAgentPromoteTool,
 } from "./tools"
 import { buildSkillActivationBlock } from "./skill-activation"
@@ -27,6 +26,7 @@ import { createOrchestratorLoop } from "./orchestrator-loop"
 import { createOrchestratorClients } from "./orchestrator-api"
 import { createSessionContextClient } from "./session-context-api"
 import { createMemoryConsolidator } from "./memory-consolidation"
+import { activateProjectMemory } from "./memory/project"
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -39,6 +39,8 @@ const SKILL_DIR = join(PLUGIN_ROOT, "skill")
 export default Plugin.define({
   id: "opencode-froggy",
   async setup(ctx) {
+    const memoryActivation = activateProjectMemory(ctx.location.project.canonical)
+    if (memoryActivation) log("[memory] activated consolidation schema", memoryActivation)
     const agents = loadAgents(AGENT_DIR)
     const skills = loadSkills(SKILL_DIR)
     const emptyInstall = { installed: [] as string[], skipped: [] as string[], updated: [] as string[] }
@@ -110,7 +112,6 @@ export default Plugin.define({
       createMemoryReviewTool(ctx.location.project.canonical),
       createMemoryOverviewTool(ctx.location.project.canonical),
       createMemoryConsolidationTool(ctx.location.project.canonical, memoryConsolidator),
-      createMemoryUpgradeTool(ctx.location.project.canonical),
       gitingestTool,
       pdfToMarkdownTool,
       listChildSessionsTool,

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, jest, mock } from "bun:test"
 import { Agent, type Plugin } from "@opencode/plugin"
 import plugin from "./index"
 import { openProjectMemory } from "./memory/project"
+import { openSqlite } from "./memory/sqlite"
 import { createTemporaryDirectory } from "./test-fixtures/temporary-directory"
 
 type AgentEditor = Parameters<Parameters<Plugin.Context["agent"]["transform"]>[0]>[0]
@@ -108,7 +109,7 @@ describe("plugin setup", () => {
     await state.start()
     expect([...state.tools.keys()].sort()).toEqual([
       "agent-promote", "gitingest", "knowledge", "list-child-sessions", "memory-backup", "memory-consolidation", "memory-overview",
-      "memory-review", "memory-upgrade", "orchestrator-status", "pdf-to-markdown", "session-context",
+      "memory-review", "orchestrator-status", "pdf-to-markdown", "session-context",
       "start-orchestrator-loop", "stop-orchestrator-loop", "task-board",
     ])
   })
@@ -165,6 +166,26 @@ hooks:
     }, { agent: "memory-manager", sessionID: "ses-memory-manager" })
     const result = await tool.execute({ action: "get", id: "scope" }, {})
     expect(result.content).toContain("Keep orchestration, memory and general utilities.")
+  })
+
+  it("activates an existing schema 4 before exposing memory tools", async () => {
+    const state = fixture()
+    const { path, store } = openProjectMemory(state.directory)
+    store.saveTask("T", { title: "Preserve this task", description: "Physical proof pending." })
+    store.close()
+    const database = openSqlite(path)
+    database.exec(`
+      DROP TABLE memory_consolidation_items;
+      DROP TABLE memory_consolidation_passes;
+      DROP TABLE memory_dirty;
+      DROP TABLE memory_mutation_sequence;
+      PRAGMA user_version=4;
+    `)
+    database.close()
+    await state.start()
+    expect((await state.tools.get("task-board")!.execute({ action: "get", id: "T" }, {})).content).toContain("Physical proof pending.")
+    expect(state.tools.has("memory-upgrade")).toBe(false)
+    expect(state.createSession).not.toHaveBeenCalled()
   })
 
   it("ignores child creation events", async () => {

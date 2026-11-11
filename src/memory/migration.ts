@@ -42,22 +42,22 @@ function originalLabel(title: string, value: unknown, maximum: number): string {
   return typeof value === "string" && Array.from(value).length > maximum ? section(title, value) : ""
 }
 
-export function initializeMemory(database: SqliteDatabase, path?: string, readonly = false, expectedSchemaVersion?: number): string | null {
+export function initializeMemory(database: SqliteDatabase, path?: string, readonly = false, activationOnly = false): string | null {
   if (readonly) {
     const version = Number(asRecord(database.prepare("PRAGMA user_version").get()).user_version)
-    if (version !== MEMORY_SCHEMA_VERSION) throw new Error("A read requires the current memory schema; use memory-upgrade status and obtain an explicit upgrade before reading")
+    if (version !== MEMORY_SCHEMA_VERSION) throw new Error(`A read requires the current memory schema (${MEMORY_SCHEMA_VERSION}); found ${version}. Reload the plugin for automatic schema 4 activation; other schemas require a separate migration`)
     return null
   }
   database.exec("BEGIN IMMEDIATE")
   try {
     const version = Number(asRecord(database.prepare("PRAGMA user_version").get()).user_version)
-    if (expectedSchemaVersion !== undefined && version !== expectedSchemaVersion) {
-      throw new Error(`Memory schema changed: expected ${expectedSchemaVersion}, current ${version}; inspect memory-upgrade status`)
+    if (activationOnly && version !== 4 && version !== MEMORY_SCHEMA_VERSION) {
+      throw new Error(`Automatic activation supports only memory schema 4 to 5; found ${version}`)
     }
     if (version > MEMORY_SCHEMA_VERSION) throw new Error(`Unsupported memory schema version: ${version}`)
     const columns = database.prepare("PRAGMA table_info(tasks)").all().map((row) => asRecord(row).name)
-    if (expectedSchemaVersion !== undefined && (version !== 4 || columns.includes("objective") || !columns.includes("description"))) {
-      throw new Error("Explicit consolidation upgrade requires the schema 4 task layout")
+    if (activationOnly && (columns.includes("objective") || !columns.includes("description"))) {
+      throw new Error("Automatic activation requires the schema 4 or 5 task layout")
     }
     let savedBackup: string | null = null
     if (columns.includes("objective")) {
