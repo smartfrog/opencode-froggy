@@ -1,5 +1,6 @@
 import { asRecord } from "../record"
 import { backupDatabase } from "./backup"
+import { MemoryConsolidation, type MemoryWriter } from "./consolidation"
 import { initializeMemory } from "./migration"
 import { type SqliteDatabase } from "./sqlite"
 import { applyTextEdits, type TextEdit } from "./targeted-text"
@@ -100,9 +101,14 @@ function checkVersion(id: string, current: { version: number } | null, expected:
 
 export class MemoryStore {
   readonly migrationBackup: string | null
+  readonly consolidation: MemoryConsolidation
 
-  constructor(private readonly database: SqliteDatabase, private readonly path?: string, readonly = false) {
+  constructor(private readonly database: SqliteDatabase, private readonly path?: string, readonly = false, private readonly writer: MemoryWriter = {}) {
     this.migrationBackup = initializeMemory(database, path, readonly)
+    this.consolidation = new MemoryConsolidation(database, (operation) => this.transaction(operation), (entity, id) => {
+      if (entity === "task") return this.getTask(id)?.version ?? null
+      return this.getNote(id)?.version ?? this.listRevisions(entity, id)[0]?.version ?? null
+    })
   }
 
   close(): void {
@@ -160,11 +166,14 @@ export class MemoryStore {
   private writeTask(id: string, patch: TaskPatch, expectedVersion: number | null, restoring = false): SaveResult {
     const current = this.getTask(id)
     checkVersion(id, current, expectedVersion)
+    this.consolidation.authorizeWrite("task", id, expectedVersion, this.writer)
     const title = requiredText(patch.title ?? current?.title, "title", 200)
     const status = taskStatus(patch.status ?? current?.status ?? "todo")
+    if (this.writer.consolidationToken && current && status !== current.status) throw new Error("Consolidation cannot change task status")
     const description = patch.description ?? current?.description ?? ""
     if (typeof description !== "string") throw new Error("Invalid description")
-    if (!restoring && current && title === current.title && status === current.status && description === current.description) {
+    const changed = !current || title !== current.title || status !== current.status || description !== current.description
+    if (!restoring && current && !changed) {
       return { id, version: current.version, created: false }
     }
     const now = Date.now()
@@ -175,7 +184,7 @@ export class MemoryStore {
       : this.database.prepare("INSERT INTO tasks (id, title, status, description, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(id, title, status, description, version, now, now)
     if (Number(result.changes) !== 1) throw new Error(`Task ${id} changed; read it again`)
-    this.recordRevision("task", id, "save")
+    this.recordRevision("task", id, "save", undefined, changed)
     return { id, version, created: current === null }
   }
 
@@ -234,11 +243,13 @@ export class MemoryStore {
   private writeNote(id: string, patch: NotePatch, expectedVersion: number | null, restoring = false): SaveResult {
     const current = this.getNote(id)
     checkVersion(id, current, expectedVersion)
+    this.consolidation.authorizeWrite("knowledge", id, expectedVersion, this.writer)
     const topic = requiredText(patch.topic ?? current?.topic, "topic", 80)
     const title = requiredText(patch.title ?? current?.title, "title", 200)
     const content = patch.content ?? current?.content ?? ""
     requiredText(content, "content")
-    if (!restoring && current && topic === current.topic && title === current.title && content === current.content) {
+    const changed = !current || topic !== current.topic || title !== current.title || content !== current.content
+    if (!restoring && current && !changed) {
       return { id, version: current.version, created: false }
     }
     const result = this.database.prepare(`
@@ -248,7 +259,7 @@ export class MemoryStore {
       WHERE knowledge.version = ? RETURNING version
     `).get(id, topic, title, content, Date.now(), expectedVersion)
     if (!result) throw new Error(`Knowledge ${id} changed; read it again`)
-    this.recordRevision("knowledge", id, "save")
+    this.recordRevision("knowledge", id, "save", undefined, changed)
     return { id, version: Number(asRecord(result).version), created: current === null }
   }
 
@@ -258,6 +269,7 @@ export class MemoryStore {
       const current = this.getNote(id)
       if (!current) throw new Error(`Knowledge not found: ${id}`)
       checkVersion(id, current, expectedVersion)
+      this.consolidation.authorizeWrite("knowledge", id, expectedVersion, this.writer)
       const generation = this.database.prepare("UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'knowledge' RETURNING seq").get()
       const version = Number(asRecord(generation).seq)
       if (!Number.isSafeInteger(version) || version <= expectedVersion) throw new Error("Cannot allocate a knowledge removal version")
@@ -268,7 +280,7 @@ export class MemoryStore {
     })
   }
 
-  private recordRevision(entity: MemoryEntity, id: string, operation: RevisionSummary["operation"], version?: number): void {
+  private recordRevision(entity: MemoryEntity, id: string, operation: RevisionSummary["operation"], version?: number, useful = true): void {
     const table = entity === "task" ? "tasks" : "knowledge"
     const row = this.database.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id)
     if (!row) throw new Error(`Cannot record missing ${entity}: ${id}`)
@@ -284,6 +296,7 @@ export class MemoryStore {
         SELECT version FROM memory_revisions WHERE entity = ? AND entity_id = ? ORDER BY version DESC LIMIT 2
       )
     `).run(entity, id, entity, id)
+    this.consolidation.recordMutation(entity, id, version ?? Number(asRecord(row).version), this.writer, useful)
   }
 
   listRevisions(entity: MemoryEntity, id: string): RevisionSummary[] {

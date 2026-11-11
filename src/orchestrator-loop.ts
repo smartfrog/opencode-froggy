@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { type Plugin } from "@opencode/plugin"
 import { asRecord } from "./record"
 import { log } from "./logger"
+import { isMissingSession } from "./session-errors"
 import { mergeLoopDiagnostics, readLoopDiagnostics, type LoopDiagnostics } from "./orchestrator-diagnostics"
 
 export const DEFAULT_LOOP_INTERVAL_MINUTES = 10
@@ -102,11 +103,6 @@ function readConfig(value: unknown): LoopConfig {
     startedAt: record.startedAt,
     ...settings,
   }
-}
-
-function isMissingSession(error: unknown): boolean {
-  const tag = asRecord(error)._tag
-  return tag === "SessionNotFoundError" || tag === "Session.NotFoundError"
 }
 
 function validateSessionID(sessionID: unknown): void {

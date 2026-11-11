@@ -15,6 +15,7 @@ import {
   createMemoryBackupTool,
   createMemoryReviewTool,
   createMemoryOverviewTool,
+  createMemoryConsolidationTool,
   createAgentPromoteTool,
 } from "./tools"
 import { buildSkillActivationBlock } from "./skill-activation"
@@ -24,6 +25,7 @@ import { migrateAgentCopies } from "./agent-migration"
 import { createOrchestratorLoop } from "./orchestrator-loop"
 import { createOrchestratorClients } from "./orchestrator-api"
 import { createSessionContextClient } from "./session-context-api"
+import { createMemoryConsolidator } from "./memory-consolidation"
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -90,6 +92,14 @@ export default Plugin.define({
       verifySession: orchestratorClients.verifySession,
     })
     const agentPromoteTool = createAgentPromoteTool(ctx.agent, modes.set, Object.keys(agents))
+    const memoryConsolidationEnabled = ctx.options?.memoryConsolidation ?? true
+    if (typeof memoryConsolidationEnabled !== "boolean") throw new Error("memoryConsolidation must be a boolean")
+    const memoryConsolidator = createMemoryConsolidator({
+      directory: ctx.location.project.canonical,
+      projectID: ctx.location.project.id,
+      session: ctx.session,
+      enabled: memoryConsolidationEnabled,
+    })
 
     // Memory is shared across worktrees; the loop above belongs to this location.
     const tools = [
@@ -98,6 +108,7 @@ export default Plugin.define({
       createMemoryBackupTool(ctx.location.project.canonical),
       createMemoryReviewTool(ctx.location.project.canonical),
       createMemoryOverviewTool(ctx.location.project.canonical),
+      createMemoryConsolidationTool(ctx.location.project.canonical, memoryConsolidator),
       gitingestTool,
       pdfToMarkdownTool,
       listChildSessionsTool,
@@ -129,6 +140,14 @@ export default Plugin.define({
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+          if (event.type === "session.idle") {
+            try {
+              await memoryConsolidator.onIdle(event.data.sessionID)
+            } catch (error) {
+              log("[memory-consolidation] handback check failed", { sessionID: event.data.sessionID, error: String(error) })
+            }
+            continue
+          }
           if (event.type !== "session.deleted") continue
           const { sessionID } = event.data
           log("[event] session.deleted", { sessionID })

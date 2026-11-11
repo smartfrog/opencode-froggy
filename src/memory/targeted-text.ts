@@ -40,7 +40,7 @@ export function targetedTextInput(args: Record<string, unknown>): { grep?: { pat
   }
   const fields = args.action === "grep"
     ? ["action", "id", "pattern", "context"]
-    : ["action", "id", "expectedVersion", "edits"]
+    : ["action", "id", "expectedVersion", "edits", "consolidationToken"]
   for (const key of Object.keys(args)) {
     if (!fields.includes(key)) throw new Error(`${key} is not valid for ${args.action}`)
   }

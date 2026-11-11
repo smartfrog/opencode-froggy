@@ -1,4 +1,4 @@
-export const MEMORY_SCHEMA_VERSION = 4
+export const MEMORY_SCHEMA_VERSION = 5
 
 export const BOUNDED_HISTORY_MIGRATION = [
   `DELETE FROM memory_revisions AS revision WHERE operation = 'remove' AND version < (
@@ -10,7 +10,7 @@ export const BOUNDED_HISTORY_MIGRATION = [
     WHERE entity = revision.entity AND entity_id = revision.entity_id ORDER BY version DESC LIMIT 2
   )`,
   "UPDATE memory_revisions SET snapshot = '{}' WHERE operation = 'remove'",
-  `PRAGMA user_version=${MEMORY_SCHEMA_VERSION}`,
+  "PRAGMA user_version=4",
 ]
 
 export const RELIABILITY_SCHEMA = `
@@ -51,5 +51,5 @@ export const RELIABILITY_SCHEMA = `
     VALUES (new.version, new.id, new.title, new.topic, new.content);
   END;
   INSERT INTO knowledge_search(knowledge_search) VALUES ('rebuild');
-  PRAGMA user_version=${MEMORY_SCHEMA_VERSION};
+  PRAGMA user_version=4;
 `

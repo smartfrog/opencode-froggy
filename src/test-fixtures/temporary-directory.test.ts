@@ -17,6 +17,20 @@ afterEach(() => {
 })
 
 describe("test temporary directories", () => {
+  it("honors an explicitly configured temporary root", () => {
+    const preferred = root()
+    const previous = process.env.TMPDIR
+    process.env.TMPDIR = preferred
+    try {
+      const directory = createTemporaryDirectory("fixture-")
+      directories.push(directory)
+      expect(dirname(directory)).toBe(preferred)
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = previous
+    }
+  })
+
   it("uses the preferred parent when it exists", () => {
     const preferred = root()
     const directory = createTemporaryDirectory("fixture-", preferred)

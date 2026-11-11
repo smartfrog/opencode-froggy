@@ -1,5 +1,6 @@
 import { asRecord } from "../record"
 import { backupDatabase } from "./backup"
+import { CONSOLIDATION_SCHEMA } from "./consolidation"
 import { BOUNDED_HISTORY_MIGRATION, MEMORY_SCHEMA_VERSION, RELIABILITY_SCHEMA } from "./reliability-schema"
 import { type SqliteDatabase } from "./sqlite"
 
@@ -85,15 +86,19 @@ export function initializeMemory(database: SqliteDatabase, path?: string, readon
       }
     } else if (columns.length === 0) {
       database.exec(SCHEMA)
-    } else if (![2, 3, MEMORY_SCHEMA_VERSION].includes(version) || !columns.includes("description")) {
+    } else if (![2, 3, 4, MEMORY_SCHEMA_VERSION].includes(version) || !columns.includes("description")) {
       throw new Error("Unrecognized memory schema; no changes were made")
     }
     if (version === 3) {
       savedBackup = backupDatabase(database, path ?? "", "pre-bounded-history").path
       for (const statement of BOUNDED_HISTORY_MIGRATION) database.exec(statement)
-    } else if (version !== MEMORY_SCHEMA_VERSION) {
+    } else if (version < 4) {
       if (version === 2 && !savedBackup) savedBackup = backupDatabase(database, path ?? "", "pre-reliability").path
       database.exec(RELIABILITY_SCHEMA)
+    }
+    if (version < 5) {
+      if (version === 4) savedBackup = backupDatabase(database, path ?? "", "pre-consolidation").path
+      database.exec(CONSOLIDATION_SCHEMA)
     }
     database.exec("COMMIT")
     return savedBackup

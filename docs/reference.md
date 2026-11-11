@@ -78,6 +78,12 @@ or upgrade a missing store.
 
 Use `/memory-review` when the goal is to assess and propose changes, not merely to consult memory.
 
+The experimental `memory-consolidation` tool is separate: `status` reads the current pass and
+pending scope; a coordinator may `start` due work or `cancel` a blocked pass. Only its admitted
+fresh manager may `include` existing dependencies, `ack` verified versions or `finish`.
+Ordinary manager handbacks automatically check the threshold of 30 useful mutations. See
+[Targeted consolidation](memory.md#experimental-consolidation-every-30-useful-mutations).
+
 The underlying record tools also support `get` with `offset`, `limit` and a continuation
 `version`, plus `history` (current + one previous version, or last saved content and a removal
 token for deleted knowledge) and manager-only `restore`. Older versions are automatically

@@ -1,8 +1,9 @@
-import { response, textResponse } from "../memory/bounds"
+import { textResponse } from "../memory/bounds"
 import { CONTENT_READ_PROPERTIES, contentReadInput, type ContentRead } from "../memory/content-read"
 import { openProjectMemory, type ProjectMemory } from "../memory/project"
 import { TARGETED_TEXT_PROPERTIES, targetedTextInput } from "../memory/targeted-text"
-import { inputRecord, recordId, requireMemoryWriter, restoreInput, textPatch, versionInput } from "../memory/tool-input"
+import { CONSOLIDATION_TOKEN_PROPERTY, inputRecord, memoryWriterInput, recordId, requireMemoryWriter, restoreInput, textPatch, versionInput } from "../memory/tool-input"
+import { memoryWriteResponse } from "../memory/write-response"
 import {
   formatKnowledgeList,
   formatKnowledgeNote,
@@ -52,12 +53,13 @@ export function createKnowledgeTool(directory: string) {
         restoreVersion: { type: "integer", minimum: 1, description: "Retained version from history to restore as a new current version; older snapshots are discarded" },
         ...CONTENT_READ_PROPERTIES,
         ...TARGETED_TEXT_PROPERTIES,
+        ...CONSOLIDATION_TOKEN_PROPERTY,
       },
       required: ["action"],
       additionalProperties: false,
     },
     async execute(input: unknown, context: unknown) {
-      const args = inputRecord(input, ["action", "id", "topic", "title", "content", "query", "expectedVersion", "restoreVersion", "offset", "limit", "version", "pattern", "context", "edits"])
+      const args = inputRecord(input, ["action", "id", "topic", "title", "content", "query", "expectedVersion", "restoreVersion", "offset", "limit", "version", "pattern", "context", "edits", "consolidationToken"])
       if (typeof args.action !== "string" || !ACTIONS.includes(args.action)) throw new Error(`action must be ${ACTIONS.join(", ")}`)
       const read = ["topics", "list", "search", "get", "grep", "history"].includes(args.action)
       if (!read) requireMemoryWriter(context)
@@ -66,9 +68,10 @@ export function createKnowledgeTool(directory: string) {
       if (read && expectedVersion !== null) throw new Error("expectedVersion is only valid for writes")
       const contentRead = contentReadInput(args)
       const restore = restoreInput(args)
-      const { path, store } = openProjectMemory(directory, { readonly: read, existing: args.action === "edit" })
+      const writer = memoryWriterInput(args, context, read)
+      const memory = openProjectMemory(directory, { readonly: read, existing: args.action === "edit" || writer.consolidationToken !== undefined, writer })
+      const { store } = memory
       try {
-        const metadata = { path, ...(store.migrationBackup ? { migrationBackup: store.migrationBackup } : {}) }
         if (args.action === "topics") return renderTopics(store)
         if (args.action === "list") return renderList(store, args.topic)
         if (args.action === "search") return renderSearch(store, args.query, args.topic)
@@ -79,20 +82,20 @@ export function createKnowledgeTool(directory: string) {
           if (!note) throw new Error(`Knowledge not found: ${id}`)
           return textResponse(formatRecordGrep(note, note.content, targeted.grep))
         }
-        if (targeted.edits && expectedVersion !== null) return response({ ...metadata, ...store.editNote(id, targeted.edits, expectedVersion) })
+        if (targeted.edits && expectedVersion !== null) return memoryWriteResponse(memory, store.editNote(id, targeted.edits, expectedVersion))
         if (args.action === "history") {
           if (contentRead.version !== undefined) return textResponse(formatKnowledgeNote(store.getNoteRevision(id, contentRead.version), contentRead))
           if (contentRead.offset !== undefined || contentRead.limit !== undefined) throw new Error("version is required to slice a historical entry")
           return textResponse(formatRevisions(id, store.listRevisions("knowledge", id)))
         }
         if (restore) {
-          return response({ ...metadata, ...store.restoreNote(id, restore.version, restore.expectedVersion) })
+          return memoryWriteResponse(memory, store.restoreNote(id, restore.version, restore.expectedVersion))
         }
         if (args.action === "remove") {
           if (expectedVersion === null) throw new Error("expectedVersion is required for removal")
-          return response({ ...metadata, ...store.removeNote(id, expectedVersion) })
+          return memoryWriteResponse(memory, store.removeNote(id, expectedVersion))
         }
-        return response({ ...metadata, ...store.saveNote(id, textPatch(args, ["topic", "title", "content"]), expectedVersion) })
+        return memoryWriteResponse(memory, store.saveNote(id, textPatch(args, ["topic", "title", "content"]), expectedVersion))
       } finally {
         store.close()
       }

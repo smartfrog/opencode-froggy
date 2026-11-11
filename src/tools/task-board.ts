@@ -1,9 +1,10 @@
-import { response, textResponse } from "../memory/bounds"
+import { textResponse } from "../memory/bounds"
 import { CONTENT_READ_PROPERTIES, contentReadInput, type ContentRead } from "../memory/content-read"
 import { openProjectMemory, type ProjectMemory } from "../memory/project"
 import { TASK_STATUSES, type TaskStatus } from "../memory/store"
 import { TARGETED_TEXT_PROPERTIES, targetedTextInput } from "../memory/targeted-text"
-import { inputRecord, recordId, requireMemoryWriter, restoreInput, textPatch, versionInput } from "../memory/tool-input"
+import { CONSOLIDATION_TOKEN_PROPERTY, inputRecord, memoryWriterInput, recordId, requireMemoryWriter, restoreInput, textPatch, versionInput } from "../memory/tool-input"
+import { memoryWriteResponse } from "../memory/write-response"
 import { formatBoard, formatRecordGrep, formatRevisions, formatTaskDetails } from "../memory/views"
 
 const BOARD_STATUSES = TASK_STATUSES.filter((status) => status !== "done")
@@ -39,12 +40,13 @@ export function createTaskBoardTool(directory: string) {
         restoreVersion: { type: "integer", minimum: 1, description: "Retained version from history to restore as a new current version; older snapshots are discarded" },
         ...CONTENT_READ_PROPERTIES,
         ...TARGETED_TEXT_PROPERTIES,
+        ...CONSOLIDATION_TOKEN_PROPERTY,
       },
       required: ["action"],
       additionalProperties: false,
     },
     async execute(input: unknown, context: unknown) {
-      const args = inputRecord(input, ["action", "id", "title", "status", "description", "expectedVersion", "restoreVersion", "offset", "limit", "version", "pattern", "context", "edits"])
+      const args = inputRecord(input, ["action", "id", "title", "status", "description", "expectedVersion", "restoreVersion", "offset", "limit", "version", "pattern", "context", "edits", "consolidationToken"])
       if (typeof args.action !== "string" || !TASK_ACTIONS.includes(args.action)) throw new Error(`action must be ${TASK_ACTIONS.join(", ")}`)
       const read = ["list", "get", "grep", "history"].includes(args.action)
       if (!read) requireMemoryWriter(context)
@@ -53,9 +55,10 @@ export function createTaskBoardTool(directory: string) {
       if (read && expectedVersion !== null) throw new Error("expectedVersion is only valid for writes")
       const contentRead = contentReadInput(args)
       const restore = restoreInput(args)
-      const { path, store } = openProjectMemory(directory, { readonly: read, existing: args.action === "edit" })
+      const writer = memoryWriterInput(args, context, read)
+      const memory = openProjectMemory(directory, { readonly: read, existing: args.action === "edit" || writer.consolidationToken !== undefined, writer })
+      const { store } = memory
       try {
-        const metadata = { path, ...(store.migrationBackup ? { migrationBackup: store.migrationBackup } : {}) }
         if (args.action === "list") return renderList(store, args.status)
         const id = recordId(args.id)
         if (args.action === "get") return renderGet(store, id, contentRead)
@@ -64,16 +67,16 @@ export function createTaskBoardTool(directory: string) {
           if (!task) throw new Error(`Task not found: ${id}`)
           return textResponse(formatRecordGrep(task, task.description, targeted.grep))
         }
-        if (targeted.edits && expectedVersion !== null) return response({ ...metadata, ...store.editTask(id, targeted.edits, expectedVersion) })
+        if (targeted.edits && expectedVersion !== null) return memoryWriteResponse(memory, store.editTask(id, targeted.edits, expectedVersion))
         if (args.action === "history") {
           if (contentRead.version !== undefined) return textResponse(formatTaskDetails(store.getTaskRevision(id, contentRead.version), contentRead))
           if (contentRead.offset !== undefined || contentRead.limit !== undefined) throw new Error("version is required to slice a historical entry")
           return textResponse(formatRevisions(id, store.listRevisions("task", id)))
         }
         if (restore) {
-          return response({ ...metadata, ...store.restoreTask(id, restore.version, restore.expectedVersion) })
+          return memoryWriteResponse(memory, store.restoreTask(id, restore.version, restore.expectedVersion))
         }
-        return response({ ...metadata, ...store.saveTask(id, textPatch(args, ["title", "status", "description"]), expectedVersion) })
+        return memoryWriteResponse(memory, store.saveTask(id, textPatch(args, ["title", "status", "description"]), expectedVersion))
       } finally {
         store.close()
       }

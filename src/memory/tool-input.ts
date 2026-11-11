@@ -1,4 +1,17 @@
 import { asRecord } from "../record"
+import { type MemoryWriter } from "./consolidation"
+
+export const CONSOLIDATION_TOKEN_PROPERTY = {
+  consolidationToken: { type: "string", minLength: 1, description: "Only for the fresh consolidation session: its admitted pass token. Omit for ordinary writes." },
+} as const
+
+export function memoryWriterInput(args: Record<string, unknown>, context: unknown, read: boolean): MemoryWriter {
+  const { consolidationToken } = args
+  if (consolidationToken !== undefined && (read || typeof consolidationToken !== "string" || !consolidationToken)) {
+    throw new Error("consolidationToken must be a nonempty string and is only valid for writes")
+  }
+  return { sessionID: agentContext(context).session, consolidationToken }
+}
 
 export function agentContext(value: unknown): { agent: string; session: string } {
   const record = asRecord(value)

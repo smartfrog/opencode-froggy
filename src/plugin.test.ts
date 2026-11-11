@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it, jest, mock } from "bun:test"
 import { Agent, type Plugin } from "@opencode/plugin"
 import plugin from "./index"
+import { openProjectMemory } from "./memory/project"
 import { createTemporaryDirectory } from "./test-fixtures/temporary-directory"
 
 type AgentEditor = Parameters<Parameters<Plugin.Context["agent"]["transform"]>[0]>[0]
@@ -30,6 +31,9 @@ function fixture(events: SessionEvent[] = []) {
   const registration = { dispose: async () => {} }
   const toolHook = mock(async () => registration)
   const command = mock(async () => {})
+  const getSession = mock(async (): Promise<unknown> => { throw Object.assign(new Error("Session removed"), { _tag: "SessionNotFoundError" }) })
+  const createSession = mock(async () => ({ id: "ses-consolidation" }))
+  const prompt = mock(async () => ({ id: "msg-consolidation" }))
   const remove = mock(async (_key: string) => {})
   let finishEvents!: () => void
   const eventsFinished = new Promise<void>((resolve) => { finishEvents = resolve })
@@ -64,7 +68,9 @@ function fixture(events: SessionEvent[] = []) {
       hook: toolHook,
     },
     session: {
-      get: async () => { throw Object.assign(new Error("Session removed"), { _tag: "SessionNotFoundError" }) },
+      get: getSession,
+      create: createSession,
+      prompt,
       command,
       hook: async (name: string, callback: (event: ContextDraft) => void) => {
         sessionHooks.set(name, callback)
@@ -80,7 +86,7 @@ function fixture(events: SessionEvent[] = []) {
     },
   }
   return {
-    directory, tools, agents, skills, sessionHooks, toolHook, command, remove, eventsFinished,
+    directory, tools, agents, skills, sessionHooks, toolHook, command, remove, eventsFinished, getSession, createSession, prompt,
     async start() {
       const cleanup = await plugin.setup(context as unknown as Plugin.Context)
       if (cleanup) cleanups.push(cleanup)
@@ -101,7 +107,7 @@ describe("plugin setup", () => {
     const state = fixture()
     await state.start()
     expect([...state.tools.keys()].sort()).toEqual([
-      "agent-promote", "gitingest", "knowledge", "list-child-sessions", "memory-backup", "memory-overview",
+      "agent-promote", "gitingest", "knowledge", "list-child-sessions", "memory-backup", "memory-consolidation", "memory-overview",
       "memory-review", "orchestrator-status", "pdf-to-markdown", "session-context",
       "start-orchestrator-loop", "stop-orchestrator-loop", "task-board",
     ])
@@ -166,6 +172,18 @@ hooks:
     await state.start()
     await state.eventsFinished
     expect(state.remove).not.toHaveBeenCalled()
+  })
+
+  it("dispatches targeted memory consolidation after a manager hands back", async () => {
+    const state = fixture([{ type: "session.idle", data: { sessionID: "ses-writer" } }])
+    state.getSession.mockResolvedValue({ projectID: "project-test", agent: "memory-manager" })
+    const { store } = openProjectMemory(state.directory)
+    for (let index = 0; index < 30; index++) store.saveTask(`T${index}`, { title: `Task ${index}` })
+    store.close()
+    await state.start()
+    await state.eventsFinished
+    expect(state.createSession).toHaveBeenCalledTimes(1)
+    expect(state.prompt).toHaveBeenCalledTimes(1)
   })
 
   it("still clears coordination state for a deleted session", async () => {

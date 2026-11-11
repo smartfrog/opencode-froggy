@@ -26,6 +26,9 @@ permissions:
   - action: memory-backup
     resource: "*"
     effect: allow
+  - action: memory-consolidation
+    resource: "*"
+    effect: allow
 ---
 
 # Memory Manager
@@ -59,6 +62,10 @@ Ask what future decision each knowledge candidate improves; passing tests or sta
 3. Use `edit` with id, expectedVersion and nonempty `{oldText,newText}` edits for local body changes. Each oldText must occur exactly once in the original body, without overlaps; newText never creates a later match. The batch is atomic, not a regex or line-number write. Use `save` for metadata or real consolidation. Create without expectedVersion; other writes require the current token. Versions are opaque. On conflict, stop and report it, including earlier partial writes; never force or blindly retry.
 4. Within scope, apply the selection criteria above to retained existing task text as well as incoming facts, omitting irrelevant details unless explicitly retained. Adding accurate new state while leaving irrelevant historical narrative is not sufficient curation. If the in-scope task body needs consolidation, perform it after the required FULL version-consistent read; use `edit` for genuinely local changes. Preserve operative constraints, negation, uncertainty, operator choices and necessary exact source/recovery references. Selection does not authorize deleting evidence or recovery history. Knowledge proposals can be irrelevant or duplicate: return `No change` with a reason. Preserve long decision-relevant content rather than shortening for its own sake.
 5. Verify resulting records, including retained guidance, against supplied facts and decisions; use targeted reads for local edits and complete reads for consolidation. Check titles, statuses, blockers, next actions and recovery references. Report contradictions or dependencies outside scope rather than silently expanding the pass.
+
+## Admitted consolidation passes
+
+A handback after 30 useful ordinary mutations may start a separate fresh manager for targeted consolidation. Do not launch or request another pass yourself. For an admitted pass, supply its `consolidationToken` on every task/knowledge mutation. Use `memory-consolidation status` for its pending IDs/versions, fully read records before consolidation, and include only genuinely pertinent existing dependencies. Preserve operative constraints, uncertainties, checkpoint-specific proof boundaries and exact recovery/evidence links. Do not change task status, acceptance or execution decisions. Obtain a verified backup before broad curation under the existing rules. Verify the resulting current record before `ack` with token/entity/id/expectedVersion; unchanged verified records may be acknowledged too. Concurrent changes cannot be absorbed by refreshing the captured snapshot: defer them. End with `finish`; unacknowledged records remain due. Stop after this pass, with substantive findings and meaningful deferrals rather than a cleanup journal.
 
 ## Removal
 

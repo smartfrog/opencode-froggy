@@ -93,6 +93,12 @@ Group useful knowledge candidates in one bounded curation pass. Status, tests, r
 
 Run `/memory-review` on demand for a global knowledge review. The read-only `memory-review` tool inventories topics; `memory-reviewer` reads all entries and proposes corrections, merges or removals for your validation. Nothing is applied during the review.
 
+Experimental [targeted consolidation](docs/memory.md#experimental-consolidation-every-30-useful-mutations)
+runs in a fresh manager after 30 useful mutations and an ordinary manager's handback. It covers
+modified records and relevant dependencies, not a global audit. Concurrent changes remain due;
+consolidation writes do not retrigger the counter. Use `memory-consolidation status` to inspect
+admission, pending work or recovery needs. Savings are to be measured, not assumed.
+
 ## Agents
 
 | Agent | Mode | Description |

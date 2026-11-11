@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "bun:test"
 import { asRecord } from "../record"
 import { createTemporaryDirectory } from "../test-fixtures/temporary-directory"
 import { openProjectMemory } from "./project"
-import { openSqlite } from "./sqlite"
+import { openSqlite, type SqliteDatabase } from "./sqlite"
 
 const directories: string[] = []
 
@@ -21,6 +21,16 @@ function withStore(test: (store: ReturnType<typeof openProjectMemory>["store"]) 
   } finally {
     memory.store.close()
   }
+}
+
+function simulatePreviousSchema(database: SqliteDatabase, version: 3 | 4): void {
+  database.exec(`
+    DROP TABLE memory_consolidation_items;
+    DROP TABLE memory_consolidation_passes;
+    DROP TABLE memory_dirty;
+    DROP TABLE memory_mutation_sequence;
+    PRAGMA user_version=${version};
+  `)
 }
 
 afterEach(() => {
@@ -257,7 +267,7 @@ describe("bounded recovery history", () => {
       previousVersion = recreated.version
       lastVersion = last.version
       database.prepare("INSERT INTO memory_revisions VALUES ('knowledge', 'rule', ?, 'remove', '{}', 1)").run(removed.version)
-      database.exec("PRAGMA user_version=3")
+      simulatePreviousSchema(database, 3)
     } finally {
       database.close()
       memory.store.close()
@@ -287,8 +297,8 @@ describe("bounded recovery history", () => {
       memory.store.saveTask("T", { description: "Third." }, next.version)
       database.prepare("INSERT INTO memory_revisions VALUES (?, ?, ?, ?, ?, ?)")
         .run(archived.entity, archived.entity_id, archived.version, archived.operation, archived.snapshot, archived.recorded_at)
+      simulatePreviousSchema(database, 3)
       database.exec(`
-        PRAGMA user_version=3;
         CREATE TRIGGER reject_revision_pruning BEFORE DELETE ON memory_revisions
         BEGIN SELECT RAISE(ABORT, 'Retention failed'); END;
       `)
@@ -357,7 +367,7 @@ describe("bounded recovery history", () => {
           .run(row.entity, row.entity_id, row.version, row.operation, row.snapshot, row.recorded_at)
       }
       if (removed) database.prepare("UPDATE memory_revisions SET snapshot = ? WHERE operation = 'remove'").run(archived[2]!.snapshot)
-      database.exec("PRAGMA user_version=3")
+      simulatePreviousSchema(database, 3)
     } finally {
       database.close()
       memory.store.close()
@@ -412,5 +422,44 @@ describe("schema 2 upgrade", () => {
       upgraded.store.close()
     }
     expect(readdirSync(path).filter((name) => name.endsWith(".bak"))).toHaveLength(1)
+  })
+})
+
+describe("schema 4 consolidation upgrade", () => {
+  it("backs up without changing existing records or making them retrospectively due", () => {
+    const directory = project()
+    const original = openProjectMemory(directory)
+    original.store.saveTask("T", { title: "Task", status: "blocked", description: "Preserve this evidence." })
+    const before = original.store.getTask("T")
+    const history = original.store.listRevisions("task", "T")
+    const database = openSqlite(original.path)
+    simulatePreviousSchema(database, 4)
+    database.close()
+    original.store.close()
+
+    const upgraded = openProjectMemory(directory)
+    try {
+      expect(upgraded.store.getTask("T")).toEqual(before)
+      expect(upgraded.store.listRevisions("task", "T")).toEqual(history)
+      expect(upgraded.store.consolidation.status()).toMatchObject({ pendingMutations: 0, due: false })
+      expect(upgraded.store.migrationBackup).toContain("pre-consolidation")
+      const backup = openSqlite(upgraded.store.migrationBackup!, true)
+      try {
+        expect(backup.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" })
+        expect(backup.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 })
+        expect(asRecord(backup.prepare("SELECT description FROM tasks WHERE id = 'T'").get()).description).toBe(before!.description)
+      } finally { backup.close() }
+    } finally { upgraded.store.close() }
+  })
+
+  it("never upgrades schema 4 during a read", () => {
+    const directory = project()
+    const memory = openProjectMemory(directory)
+    const database = openSqlite(memory.path)
+    simulatePreviousSchema(database, 4)
+    database.close()
+    memory.store.close()
+    expect(() => openProjectMemory(directory, { readonly: true })).toThrow("current memory schema")
+    expect(readdirSync(join(directory, ".opencode", "memory")).some((name) => name.endsWith(".bak"))).toBe(false)
   })
 })

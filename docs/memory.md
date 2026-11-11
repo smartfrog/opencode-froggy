@@ -184,7 +184,8 @@ transactional save/history/index path and return a compact JSON receipt, not the
 An identical effective result preserves timestamp/version/history/index, with stale guards first.
 Edit requires an existing current-schema store: it never creates or migrates one. Existing `save`
 upgrade behavior remains unchanged, so a failed edit cannot trigger an upgrade as a side effect.
-Grep accepts only action/id/pattern/context; edit accepts only action/id/expectedVersion/edits.
+Grep accepts only action/id/pattern/context; edit accepts action/id/expectedVersion/edits
+and the optional consolidationToken for an admitted consolidation session.
 New parameters on other actions, or read/slice/metadata parameters on edit, are rejected.
 
 Each task's metadata and description are read together. The plugin does not cap Markdown
@@ -198,6 +199,63 @@ After validation, a `save` whose merged fields equal the current record (includi
 or an effective identical `edit`, is a no-op. It returns the existing ID and version with `created: false`,
 without changing timestamps, recovery history or the search index. The current
 `expectedVersion` is still required; stale or invalid tokens are rejected.
+
+## Experimental consolidation every 30 useful mutations
+
+After 30 committed, field-changing mutations across tasks and knowledge, Froggy starts one
+fresh `memory-manager` when an ordinary memory-manager session hands back (`session.idle`).
+One atomic multi-replacement `edit` counts once, as do useful saves, removals and restores.
+Reads, failed transactions, no-op saves/edits and restores with identical fields do not count.
+Write receipts include pending mutation count, threshold and active pass/error information.
+The pass covers modified IDs, not the whole store. Existing dependencies may be explicitly
+included when relevant. No initial audit or retrospective counting occurs on upgrade.
+
+A dedicated persistent sequence and per-ID dirty state share the canonical SQLite store across
+worktrees. They do not use timestamps or the pruned recovery history as a mutation journal.
+Transactional admission allows one active pass across plugin instances. Each pass is bound to
+its fresh session and token; all its record mutations must carry `consolidationToken`. They
+are excluded from ordinary counting. Completed/cancelled pass identities remain as small
+metadata fences against late writes, not copies of record content or an activity feed.
+
+The manager fully reads selected records, replaces obsolete state and avoids unnecessary
+duplication, then verifies the result and calls `memory-consolidation ack` with the token,
+entity, ID and verified expectedVersion. `No change` may acknowledge an unchanged record.
+`status` enumerates 25 pending IDs per page; pass its `nextCursor` back as `cursor`. The
+pass-bound keyset cursor remains valid when earlier pages are acknowledged. Mutation receipts
+stay compact rather than returning the entire remaining scope after every acknowledgement.
+Acknowledgement checks both the captured dirty generation and the exact covered version;
+concurrent writes remain due, including arrivals after a consolidation rewrite. Captured
+records cannot be refreshed in-place to absorb competing changes. `finish` releases admission
+without acknowledging deferred records. A consolidation session's own handback never starts
+another pass. Ordinary writers still use CAS; admission is not a global writer lock.
+
+Preserve operative constraints, uncertainty, recovery links and checkpoint-specific proof
+boundaries. Do not infer acceptance or change task status/execution decisions during this pass.
+Before broad curation, obtain a verified backup under the existing rules. This is separate from
+the explicit read-only `/memory-review` and does not authorize a global content migration.
+
+There is no expiring lease or blind delivery retry: an interrupted/failed dispatch remains
+visible through `memory-consolidation status`, including its session/token and error. A
+coordinator (`orchestrator` or `build`) can explicitly `cancel` with the token: Froggy interrupts
+and waits for the bound session before releasing admission, leaving unacknowledged work due.
+An explicitly confirmed missing/deleted session is already stopped; other interruption failures
+retain admission and propagate rather than being treated as success.
+It can then `start` due work in another fresh session. Status, dispatch and cancellation require
+an existing current-schema store; they do not create or upgrade one. Restarting the plugin
+does not resume or duplicate an admitted pass automatically.
+
+Evaluate a few passes using input, cache.read and output separately, including rereads and
+corrections, per useful result. Compare contradictions, duplication and lost/retained evidence
+before/after. Token totals are not a bill; text growth is not proof of waste. Keep, adjust or
+abandon the experiment based on observations; no saving is assumed. `status` exposes the five
+latest pass identities for finding their sessions and usage, without copying transcripts or metrics
+into record bodies. Dispatch uses a fresh child session, not a native subagent job or a parent
+callback; consult its result rather than assuming that admission proves completion.
+
+To stop the experiment, set `options.memoryConsolidation` to `false` on the configured Froggy
+plugin entry. This disables automatic and explicit dispatch, without discarding pending work
+or cancelling an existing pass. `status` and explicit cancellation remain available. Omitted
+means enabled; the experimental threshold is fixed at 30.
 
 ## Recovery history and backups
 
@@ -271,6 +329,7 @@ the inventory reports a blocker instead of creating or migrating a store.
 | `memory-overview` | none | Read-only store path, task counts by status and knowledge topics |
 | `memory-review` | `page` | Read-only inventory: `knowledgeCount`, `topicCount`, `topics` and `nextPage` |
 | `memory-backup` | none | Manager-only verified standalone backup; returns `path` and `bytes` |
+| `memory-consolidation` | `status`, `start`, `include`, `ack`, `finish`, `cancel` | Targeted experiment; manager-only include/ack/finish require its bound token/session, ack also requires expectedVersion |
 
 `task-board`, `knowledge` and `memory-overview` return Markdown; their write actions return
 JSON receipts. `expectedVersion` guards updates. Task lists filter by `status`; knowledge
@@ -280,9 +339,14 @@ Use `memory-overview` to consult memory and `memory-review` only to prepare a cl
 ## Storage and upgrades
 
 One SQLite database lives at `<canonical-project>/.opencode/memory/memory.db`, shared
-across project worktrees. Schema 4 contains `tasks`, `knowledge`, bounded recovery snapshots in
-`memory_revisions`, and a rebuildable FTS5 search index. Reports and conversation history
-remain separate. This adds no background capture, embeddings, context injection or graph.
+across project worktrees. Schema 5 contains `tasks`, `knowledge`, bounded recovery snapshots in
+`memory_revisions`, a rebuildable FTS5 search index, and separate consolidation tracking metadata.
+Reports and conversation history remain separate. There is no background capture, embeddings or graph.
+
+The first ordinary write to schema 4 creates a verified `memory.db.pre-consolidation-<unique-id>.bak`
+before adding empty consolidation tracking transactionally. Record contents, IDs, versions, history
+and search are preserved. Reads and targeted edits never perform this upgrade. Earlier schemas
+receive the same tracking after their existing backed-up upgrade, without a second backup.
 
 The first write to schema 2 creates a verified standalone
 `memory.db.pre-reliability-<unique-id>.bak` before adding history and search transactionally.
