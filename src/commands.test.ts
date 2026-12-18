@@ -7,7 +7,7 @@ const commands = loadCommands(fileURLToPath(new URL("../command/", import.meta.u
 describe("memory inspection commands", () => {
   it.each([
     ["memory", "memory-overview", []],
-    ["task-board", "task-board", ['status: "done"', 'action: "get"', "$ARGUMENTS"]],
+    ["task-board", "task-board", ['status: "done"', 'action: "search"', 'action: "events"', 'action: "get"', "$ARGUMENTS"]],
     ["knowledge", "knowledge", ['action: "topics"', 'action: "search"', "$ARGUMENTS"]],
   ])("loads /%s as a relay of %s output", (name, tool, snippets) => {
     const command = commands[name]

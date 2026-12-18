@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, jest, mock } from "bun:test"
 import { Agent, type Plugin } from "@opencode/plugin"
@@ -15,13 +15,17 @@ type RegisteredTool = {
   execute(input: unknown, context: unknown): Promise<{ content: string }>
 }
 type SessionEvent = { type: string; data: { sessionID: string; parentID?: string; title?: string } }
-type ContextDraft = { system: { type: "text"; text: string }[] }
+type ContextDraft = {
+  agent?: string
+  system: { type: "text"; text: string }[]
+  tools?: Record<string, { description: string; input: unknown }>
+}
 
 const originalConfigHome = process.env.XDG_CONFIG_HOME
 const directories: string[] = []
 const cleanups: Plugin.Cleanup[] = []
 
-function fixture(events: SessionEvent[] = []) {
+function fixture(events: SessionEvent[] = [], options: Record<string, unknown> = {}) {
   const directory = createTemporaryDirectory("froggy-plugin-")
   directories.push(directory)
   process.env.XDG_CONFIG_HOME = join(directory, "config")
@@ -33,13 +37,14 @@ function fixture(events: SessionEvent[] = []) {
   const toolHook = mock(async () => registration)
   const command = mock(async () => {})
   const getSession = mock(async (): Promise<unknown> => { throw Object.assign(new Error("Session removed"), { _tag: "SessionNotFoundError" }) })
-  const createSession = mock(async () => ({ id: "ses-consolidation" }))
-  const prompt = mock(async () => ({ id: "msg-consolidation" }))
+  const createSession = mock(async () => ({ id: "ses-child" }))
+  const prompt = mock(async () => ({ id: "msg-child" }))
   const remove = mock(async (_key: string) => {})
   let finishEvents!: () => void
   const eventsFinished = new Promise<void>((resolve) => { finishEvents = resolve })
   const context = {
     location: { directory, project: { id: "project-test", canonical: directory } },
+    options,
     agent: {
       transform: async (transform: (editor: Pick<AgentEditor, "update" | "remove">) => void) => {
         transform({
@@ -104,11 +109,11 @@ afterEach(async () => {
 })
 
 describe("plugin setup", () => {
-  it("registers only the core and general utility tools", async () => {
+  it("registers the v6 memory and utility tools without retired memory-consolidation", async () => {
     const state = fixture()
     await state.start()
     expect([...state.tools.keys()].sort()).toEqual([
-      "agent-promote", "gitingest", "knowledge", "list-child-sessions", "memory-backup", "memory-consolidation", "memory-overview",
+      "agent-promote", "gitingest", "knowledge", "list-child-sessions", "memory-backup", "memory-overview",
       "memory-review", "orchestrator-status", "pdf-to-markdown", "session-context",
       "start-orchestrator-loop", "stop-orchestrator-loop", "task-board",
     ])
@@ -146,65 +151,123 @@ hooks:
     expect(state.skills).toContain("tdd")
   })
 
-  it("keeps the native context hook for skill activation", async () => {
+  it("filters admin memory tools by agent role in context hook without breaking prompt cache", async () => {
     const state = fixture()
     await state.start()
-    const event: ContextDraft = { system: [] }
-    const hook = state.sessionHooks.get("context")
+    const hook = state.sessionHooks.get("context")!
     expect(hook).toBeDefined()
-    hook!(event)
-    expect(event.system.some((part) => part.text.includes("MANDATORY: Call skill"))).toBe(true)
+
+    const workerEvent: ContextDraft = {
+      agent: "general",
+      system: [],
+      tools: {
+        "task-board": { description: "", input: {} },
+        "memory-backup": { description: "", input: {} },
+        "memory-review": { description: "", input: {} },
+      },
+    }
+    hook(workerEvent)
+    expect(workerEvent.system.some((part) => part.text.includes("MANDATORY: Call skill"))).toBe(true)
+    expect(workerEvent.tools).toHaveProperty("task-board")
+    expect(workerEvent.tools).not.toHaveProperty("memory-backup")
+    expect(workerEvent.tools).not.toHaveProperty("memory-review")
+
+    const reviewerEvent: ContextDraft = {
+      agent: "memory-reviewer",
+      system: [],
+      tools: {
+        "memory-backup": { description: "", input: {} },
+        "memory-review": { description: "", input: {} },
+      },
+    }
+    hook(reviewerEvent)
+    expect(reviewerEvent.tools).not.toHaveProperty("memory-backup")
+    expect(reviewerEvent.tools).toHaveProperty("memory-review")
+
+    const orchEvent: ContextDraft = {
+      agent: "orchestrator",
+      system: [],
+      tools: {
+        "memory-backup": { description: "", input: {} },
+        "memory-review": { description: "", input: {} },
+      },
+    }
+    hook(orchEvent)
+    expect(orchEvent.tools).toHaveProperty("memory-backup")
+    expect(orchEvent.tools).toHaveProperty("memory-review")
   })
 
-  it("keeps registered project knowledge tools functional", async () => {
+  it("registers a static compaction reminder hook", async () => {
     const state = fixture()
     await state.start()
-    const tool = state.tools.get("knowledge")!
-    await tool.execute({
+    const hook = state.sessionHooks.get("compaction")!
+    expect(hook).toBeDefined()
+    const event: ContextDraft = { system: [] }
+    hook(event)
+    expect(event.system.some((part) => part.text.includes("memory-overview"))).toBe(true)
+  })
+
+  it("supports direct coordinator task writes and curated knowledge writes", async () => {
+    const state = fixture()
+    await state.start()
+    await state.tools.get("task-board")!.execute({
+      action: "save", id: "T1", title: "Direct task", summary: "Ship v6", description: "Working state.",
+    }, { agent: "orchestrator", sessionID: "ses-orch" })
+    await state.tools.get("task-board")!.execute({
+      action: "log", id: "T1", kind: "delivery", summary: "Merged abc123", sha: "abc123",
+    }, { agent: "orchestrator", sessionID: "ses-orch" })
+
+    const know = state.tools.get("knowledge")!
+    await know.execute({
       action: "save", id: "scope", topic: "architecture", title: "Core scope",
-      content: "Keep orchestration, memory and general utilities.",
+      summary: "Keep memory bounded", content: "Keep orchestration, memory and general utilities.",
     }, { agent: "memory-manager", sessionID: "ses-memory-manager" })
-    const result = await tool.execute({ action: "get", id: "scope" }, {})
+    const result = await know.execute({ action: "get", id: "scope" }, {})
     expect(result.content).toContain("Keep orchestration, memory and general utilities.")
   })
 
-  it("activates an existing schema 4 before exposing memory tools", async () => {
+  it("does not auto-migrate an existing schema 5 database at startup", async () => {
     const state = fixture()
-    const { path, store } = openProjectMemory(state.directory)
-    store.saveTask("T", { title: "Preserve this task", description: "Physical proof pending." })
-    store.close()
-    const database = openSqlite(path)
-    database.exec(`
-      DROP TABLE memory_consolidation_items;
-      DROP TABLE memory_consolidation_passes;
-      DROP TABLE memory_dirty;
-      DROP TABLE memory_mutation_sequence;
-      PRAGMA user_version=4;
+    const memDir = join(state.directory, ".opencode", "memory")
+    mkdirSync(memDir, { recursive: true })
+    const dbPath = join(memDir, "memory.db")
+    const db = openSqlite(dbPath)
+    db.exec(`
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL, description TEXT NOT NULL, version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO tasks VALUES ('T', 'Legacy', 'todo', 'Keep me untouched', 1, 1, 1);
+      PRAGMA user_version=5;
     `)
-    database.close()
+    db.close()
+    const bytesBefore = readFileSync(dbPath)
+
     await state.start()
-    expect((await state.tools.get("task-board")!.execute({ action: "get", id: "T" }, {})).content).toContain("Physical proof pending.")
-    expect(state.tools.has("memory-upgrade")).toBe(false)
-    expect(state.createSession).not.toHaveBeenCalled()
+    expect(readFileSync(dbPath)).toEqual(bytesBefore)
+    await expect(state.tools.get("task-board")!.execute({ action: "get", id: "T" }, {})).rejects.toThrow("migrate-memory-v6.ts")
   })
 
-  it("ignores child creation events", async () => {
-    const state = fixture([{ type: "session.created", data: { sessionID: "ses-child", parentID: "ses-root" } }])
+  it("tolerates deprecated options.memoryConsolidation and applies options.memory budgets", async () => {
+    const state = fixture([], { memoryConsolidation: false, memory: { maxTaskChars: 500, directKnowledgeWrites: true } })
     await state.start()
-    await state.eventsFinished
-    expect(state.remove).not.toHaveBeenCalled()
+    await expect(state.tools.get("task-board")!.execute({
+      action: "save", id: "BIG", title: "Big", description: "x".repeat(600),
+    }, { agent: "orchestrator", sessionID: "ses-orch" })).rejects.toThrow("exceeds the 500-char budget")
+
+    const saved = JSON.parse((await state.tools.get("knowledge")!.execute({
+      action: "save", id: "K", topic: "rules", title: "Direct", content: "Allowed via option.",
+    }, { agent: "orchestrator", sessionID: "ses-orch" })).content)
+    expect(saved).toMatchObject({ id: "K", created: true })
   })
 
-  it("dispatches targeted memory consolidation after a manager hands back", async () => {
+  it("does not dispatch background consolidation on session.idle", async () => {
     const state = fixture([{ type: "session.idle", data: { sessionID: "ses-writer" } }])
     state.getSession.mockResolvedValue({ projectID: "project-test", agent: "memory-manager" })
     const { store } = openProjectMemory(state.directory)
-    for (let index = 0; index < 30; index++) store.saveTask(`T${index}`, { title: `Task ${index}` })
+    for (let index = 0; index < 35; index++) store.saveTask(`T${index}`, { title: `Task ${index}` })
     store.close()
     await state.start()
     await state.eventsFinished
-    expect(state.createSession).toHaveBeenCalledTimes(1)
-    expect(state.prompt).toHaveBeenCalledTimes(1)
+    expect(state.createSession).not.toHaveBeenCalled()
+    expect(state.prompt).not.toHaveBeenCalled()
   })
 
   it("still clears coordination state for a deleted session", async () => {

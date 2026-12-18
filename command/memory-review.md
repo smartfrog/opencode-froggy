@@ -1,26 +1,24 @@
 ---
-description: Review all project knowledge and propose cleanup for user validation, without modifying memory
+description: Audit project memory health and knowledge, and propose bounded cleanup for user validation without modifying memory
 agent: memory-reviewer
 subagent: true
 ---
 
-# Global knowledge review — report only
+# Memory review — report only
 
-Review all project knowledge on explicit user request as the read-only memory-reviewer. Produce a report only. Record tools reject your save/edit/remove/restore calls; do not create backups, edit files, delegate or create a second memory store. Invoking this command is not approval to apply changes. Even if command arguments request application, report proposals and stop; application requires separate user validation and a distinct memory-manager pass after the report.
+Audit project memory on explicit user request as the read-only `memory-reviewer`. Produce proposals only; never mutate records, create backups, edit files, or delegate. Invoking this command is not approval to apply changes — approved proposals are applied later in a separate `memory-manager` pass with fresh versions.
 
-## Read the whole scope
+## Prioritized inspection
 
-1. Call `memory-review` and follow every `nextPage` using `page` to inventory all topics and counts. If there is no database, report that there is nothing to review. If its schema needs an upgrade, report the blocker rather than migrating it during this review.
-2. For each topic, use `knowledge list` with that exact `topic`; it returns every matching entry. Use `knowledge get` for each entry and read its complete content, recording the version it shows. For large content, use offset/limit slices and continue with the returned version and next offset; restart if the version changes. Retain IDs, versions and source references for the report. Titles and excerpts alone are not a content review.
-3. Look for duplicates and contradictions both within and across topics. Read relevant evidence when needed. Consult tasks only to check context or references affected by a proposed knowledge change, not as a separate task audit.
-4. Assess durable decision value, correctness, useful scope/conditions, topic placement and recoverability. Preserve unique user constraints, unresolved risks and recovery information. Age or low read frequency is not a reason to remove an entry. Missing evidence means uncertainty, not permission to guess or delete.
+1. Call `memory-review` (following `nextPage` if needed). Page 0 includes the zero-token SQL `health` report (oversized tasks/knowledge, stale active tasks, backup stats) and active topic counts. If no database exists or schema migration is required, report the blocker and stop.
+2. Start with health anomalies: inspect oversized records (checking `~tok` badges; use `grep` or sliced `get` for huge legacy entries), stale active tasks, and entries flagged for checkpoint/SHA contamination.
+3. For each topic, use `knowledge list` (paginated) to inspect titles, summaries, and `~tok` sizes. Read full entries with `knowledge get` where duplicates, contradictions, missing trigger summaries, or obsolete claims are suspected — or read all scoped entries when the user asks for a full audit.
+4. Check whether global invariants should be `pinned: true`, obsolete claims marked `status: "superseded"` with `supersededBy`, and checkpoint chronologies moved out of descriptions/knowledge.
 
 ## Return proposals, not changes
 
-Give a concise report with:
-- Coverage: topics and entries actually read versus the inventory totals; explicitly list skipped or incomplete scopes. Never claim a complete global review if content/pages were omitted or changed during reading.
-- Numbered proposals (`P1`, `P2`, ...): corrections, merges, removals or useful additions supported by evidence. Identify affected IDs and read versions, the reason, the surviving entry for each merge, and references needing reconciliation. Do not invent additions just to fill a category.
-- Uncertain findings and missing evidence; distinguish these from confirmed defects. A healthy store may need no changes.
-- A clear statement that no changes were applied and that the proposals await user validation. The parent must present this report to the user, not silently authorize application itself.
-
-The inventory is live, not a frozen snapshot. If changes prevent full coverage, report that limitation. After separate user approval, the manager must reread affected records and reconcile their current versions before applying only the approved proposals through the existing tools. Do not apply anything in this review pass.
+Return a concise report with:
+- **Coverage & SQL health**: topics/entries read vs inventory totals, oversized records, stale active tasks, and backup footprint.
+- **Numbered proposals (`P1`, `P2`, ...)**: compactions, supersessions, merges, pins, archives, or removals with affected IDs, read versions, and concrete reasons.
+- **Uncertain items**: distinguish missing evidence from confirmed defects.
+- **Clear statement** that nothing was modified and proposals await user validation.

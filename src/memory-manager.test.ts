@@ -18,6 +18,7 @@ describe("bundled memory manager", () => {
     ["glob", "allow"],
     ["grep", "allow"],
     ["memory-file", "deny"],
+    ["memory-consolidation", "deny"],
     ["knowledge", "allow"],
     ["task-board", "allow"],
     ["memory-review", "allow"],

@@ -1,5 +1,5 @@
 ---
-description: Show project tasks as status columns or one task
+description: Show project tasks, search tasks and checkpoints, or inspect one task
 ---
 
 Call the `task-board` tool once and map these arguments:
@@ -7,8 +7,10 @@ Call the `task-board` tool once and map these arguments:
 - empty: `action: "list"`.
 - `done`: `action: "list"`, `status: "done"`.
 - `list <status>`: `action: "list"`, `status: "<status>"`.
+- `search <text>`: `action: "search"`, `query: "<text>"`.
+- `events <ID>`: `action: "events"`, `id: "<ID>"`.
 - `get <ID>`: `action: "get"`, `id: "<ID>"`.
-- anything else: reply with `Usage: /task-board [list <status>|done|get <ID>]`.
+- anything else: reply with `Usage: /task-board [list <status>|done|search <text>|events <ID>|get <ID>]`.
 
 Arguments: `$ARGUMENTS`
 

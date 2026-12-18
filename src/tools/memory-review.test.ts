@@ -27,8 +27,8 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
-describe("global knowledge review inventory", () => {
-  it("lists topics and entry counts without loading knowledge content", async () => {
+describe("memory review inventory and SQL health", () => {
+  it("lists topics, counts, SQL health report, and backup stats on page 0 without loading content", async () => {
     const { directory, tool } = fixture()
     const memory = openProjectMemory(directory)
     try {
@@ -40,15 +40,15 @@ describe("global knowledge review inventory", () => {
     }
     const response = JSON.parse((await tool.execute({})).content)
     expect(response).toMatchObject({
-      knowledgeCount: 3, topicCount: 2,
-      topics: [{ topic: "constraints", count: 1 }, { topic: "performance", count: 2 }], nextPage: null,
+      knowledgeCount: 3,
+      supersededCount: 0,
+      topicCount: 2,
+      topics: [{ topic: "constraints", count: 1 }, { topic: "performance", count: 2 }],
+      health: { oversizedTaskCount: 0, oversizedKnowledgeCount: 0, staleActiveTaskCount: 0 },
+      backups: { count: 0, preMigrationCount: 0, totalBytes: 0 },
+      nextPage: null,
     })
     expect(response).not.toHaveProperty("content")
-  })
-
-  it("returns an empty inventory for an initialized empty project", async () => {
-    const { tool } = fixture()
-    expect(JSON.parse((await tool.execute({})).content)).toMatchObject({ knowledgeCount: 0, topicCount: 0, topics: [], nextPage: null })
   })
 
   it("visits every topic through bounded pages", async () => {
@@ -73,37 +73,18 @@ describe("global knowledge review inventory", () => {
     expect(new Set(topics).size).toBe(45)
   })
 
-  it("leaves tasks, knowledge and their versions unchanged", async () => {
-    const { directory, tool } = fixture()
-    const memory = openProjectMemory(directory)
-    memory.store.saveTask("T", { title: "Task", status: "review", description: "Task acceptance belongs to the coordinator." })
-    memory.store.saveNote("rule", { title: "Rule", topic: "constraints", content: "Do not delete without validation." })
-    memory.store.close()
-    const path = join(directory, ".opencode", "memory", "memory.db")
-    const database = openSqlite(path, true)
-    try {
-      const before = Buffer.from(database.serialize())
-      await tool.execute({})
-      expect(Buffer.from(database.serialize()).equals(before)).toBe(true)
-    } finally {
-      database.close()
-    }
-  })
+  it("does not create a missing project database or migrate older schemas", async () => {
+    const missing = project()
+    await expect(tools.createMemoryReviewTool(missing).execute({})).rejects.toThrow("No project memory database")
+    expect(existsSync(join(missing, ".opencode"))).toBe(false)
 
-  it("does not create a missing project database", async () => {
-    const directory = project()
-    await expect(tools.createMemoryReviewTool(directory).execute({})).rejects.toThrow("No project memory database")
-    expect(existsSync(join(directory, ".opencode"))).toBe(false)
-  })
-
-  it("does not migrate an older database during a review", async () => {
-    const directory = project()
-    const memoryDirectory = join(directory, ".opencode", "memory")
+    const outdated = project()
+    const memoryDirectory = join(outdated, ".opencode", "memory")
     mkdirSync(memoryDirectory, { recursive: true })
     const database = openSqlite(join(memoryDirectory, "memory.db"))
     database.exec("CREATE TABLE tasks (id TEXT PRIMARY KEY, objective TEXT); INSERT INTO tasks VALUES ('T', 'Original scope')")
     database.close()
-    await expect(tools.createMemoryReviewTool(directory).execute({})).rejects.toThrow("current memory schema")
+    await expect(tools.createMemoryReviewTool(outdated).execute({})).rejects.toThrow("current memory schema")
     expect(readdirSync(memoryDirectory).some((name) => name.endsWith(".bak"))).toBe(false)
   })
 

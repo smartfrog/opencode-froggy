@@ -39,7 +39,7 @@ For local development, clone or copy the plugin into:
 2. State the objective and the acceptance criteria you care about.
 3. Let the orchestrator delegate bounded work, review it, and integrate verified results.
 
-Project memory needs no separate service. All agents read canonical memory directly; only `memory-manager` writes tasks and knowledge, preserving the orchestrator's execution decisions.
+Project memory needs no separate service. All agents read canonical SQLite memory directly (starting from a compact L0 brief); coordinators write bounded tasks and O(1) checkpoint logs directly, while `memory-manager` curates durable Knowledge Items on demand.
 
 ## Documentation map
 
@@ -66,42 +66,23 @@ Workers return results, checks tied to an exact revision, blockers, and evidence
 
 The optional [coordination loop](docs/orchestration.md#coordination-loop) keeps sustained work moving with a short periodic reminder.
 
-## Project memory
+## Project memory (Froggy Brain — Schema v6)
 
-Froggy separates **current execution state** from **durable knowledge**:
+Froggy separates project memory into **four lifetimes** inside one local SQLite database per canonical project (shared across worktrees, with FTS5 BM25 search):
 
-| Store | Purpose |
-|---|---|
-| `task-board` | Title, status and one current task description |
-| `knowledge` | Valuable constraints, performance tips, pitfalls and decisions grouped by topic |
+| Layer | Tool / Scope | Purpose |
+|---|---|---|
+| **Core rules** | `knowledge` (`pinned: true`, max 15) | Project-wide invariants surfaced at L0 in `memory-overview` |
+| **Task working state** | `task-board` (`save`/`edit`, ≤ 4k chars) | Present operational state, 1-line `summary`, latest-only `refs`, optional `parentId`; `done` auto-archives |
+| **Cold checkpoint log** | `task-board` (`log`/`events`) | Append-only O(1) deliveries, reviews, builds, SHAs and `.audit/` paths; excluded from `get`, searchable via FTS5 |
+| **Knowledge Items** | `knowledge` (≤ 5k chars) | Durable lessons with trigger-ready `summary`, `sources`, and `status: "superseded"` + `supersededBy` |
 
-Both live in one SQLite database per canonical project, shared across worktrees. All agents may read; only `memory-manager` saves, edits, removes or restores records and creates verified backups. The orchestrator owns execution and acceptance decisions, sending IDs/fields, intended changes, facts and evidence to the manager. Draft text is allowed; reconstructing whole records is not required. Recovery retains only the current and immediately previous version, not a complete history.
+- **Progressive disclosure**: call `memory-overview` once (<1.2k tokens) for pinned rules, top active tasks, knowledge triggers (`~tok` size badges), and zero-token SQL health alerts before targeted `search`/`get`/`grep`.
+- **Direct task writes, lightweight knowledge curation**: coordinators (`orchestrator`, `product-owner`, `build`) write `task-board` directly in one call; `memory-manager` curates `knowledge` on demand (recommended on the `normal` economy model pool) and applies user-validated `/memory-review` proposals. Workers stay read-only.
+- **Hard budgets & bounded backups**: descriptions/content enforce configurable budgets with grandfathering for legacy records; `memory-backup` retains only the newest `keep` manual backups (default 3).
+- **Manual migration**: existing pre-v6 stores are never modified automatically; run `bun run scripts/migrate-memory-v6.ts [--dry-run] <project-dir>` explicitly.
 
-Read only relevant context with `get`, knowledge `topics`/`list`/`search`, or literal body `grep` on one required ID. Tools return complete Markdown, but rendering may be truncated. Prefer guarded atomic `edit` for local body changes using sufficient relevant context; whole-field replacement still requires a FULL version-consistent read. If that is blocked, do not rewrite from excerpts. Do not load the whole store.
-
-See [Project memory](docs/memory.md) for the model, curation rules, tools and upgrades. Utility tool parameters are in [Reference](docs/reference.md#utility-tools).
-
-### task-board
-
-Simple task tracking with `todo`, `in-progress`, `blocked`, `review` and `done`. All agents read with `list`/`get`/`grep`; only memory-manager can `save` or `edit`, using current `expectedVersion` for existing tasks. Descriptions are current syntheses, not histories. There are no task notes; only one previous version is retained for recovery.
-
-### knowledge
-
-Topic-organized durable knowledge. Use `list`, ranked full-text `search`, `get` and single-record literal `grep`. Large records support version-checked slices. The manager uses `save`, guarded exact-text `edit` or version-checked `remove`; only the last saved content survives removal, recoverable through `history` and `restore`. Irrelevant or duplicate knowledge may yield `No change`. Use an explicit verified `memory-backup` before broad curation: two successive changes replace the recovery buffer. Neither pruning nor removal securely erases SQLite pages or backups.
-
-Group useful knowledge candidates in one bounded curation pass. Status, tests, reminders or review references alone do not warrant new knowledge; task changes still go through the manager. Search relevant knowledge for duplicates, clean only scoped redundancy/obsolete prose, and preserve facts, scope, negation, uncertainty, constraints and operator decisions. Capture explicit retention requests and important confirmed findings even while blocked; do not wait for done. No automatic global sweep.
-
-Run `/memory-review` on demand for a global knowledge review. The read-only `memory-review` tool inventories topics; `memory-reviewer` reads all entries and proposes corrections, merges or removals for your validation. Nothing is applied during the review.
-
-Experimental [targeted consolidation](docs/memory.md#experimental-consolidation-every-30-useful-mutations)
-runs in a fresh manager after 30 useful mutations and an ordinary manager's handback. It covers
-modified records and relevant dependencies, not a global audit. Concurrent changes remain due;
-consolidation writes do not retrigger the counter. Use `memory-consolidation status` to inspect
-admission, pending work or recovery needs. Savings are to be measured, not assumed.
-
-Existing schema 4 stores are automatically activated at plugin startup, with a verified backup
-and no record rewrite. No migration tool or fabricated save is needed; existing tracking is never
-reset. See [Storage and upgrades](docs/memory.md#storage-and-upgrades).
+See [Project memory](docs/memory.md) for the full design, budgets, and migration workflow. Utility tool parameters are in [Reference](docs/reference.md#utility-tools).
 
 ## Agents
 
@@ -113,14 +94,14 @@ reset. See [Storage and upgrades](docs/memory.md#storage-and-upgrades).
 | `doc-writer` | subagent | Technical writer for README, API, architecture, and user documentation. |
 | `code-reviewer` | subagent | Independent review of correctness, regressions, security, and maintainability. |
 | `code-simplifier` | subagent | Simplifies recently modified code while preserving behavior. |
-| `memory-manager` | subagent | Sole task/knowledge writer; curates scoped changes, restores versions and creates verified backups. |
+| `memory-manager` | subagent | Curates durable Knowledge Items, applies validated `/memory-review` proposals, compacts legacy records, and manages backups/recovery. |
 | `memory-reviewer` | subagent | Read-only knowledge audit; proposes changes without mutation, backup or delegation access. |
 | `partner` | subagent | Strategic ideation partner that expands solution spaces. Read-only. |
 | `rubber-duck` | subagent | Thinking partner that listens, reflects, and asks focused questions. Read-only. |
 
 ### orchestrator
 
-The `orchestrator` owns execution and acceptance decisions, delegating all memory writes—including review/session/workspace references—to `memory-manager`. The manager reads required current context and verifies changes without silently changing those decisions. Handback is compact IDs, versions, outcome, meaningful refused/ambiguous items, blockers and next action, not full-record echoes or parent readback by default. See [Orchestration](docs/orchestration.md).
+The `orchestrator` owns execution and acceptance decisions, writing bounded task state and O(1) checkpoint logs directly through `task-board` while delegating durable `knowledge` curation to `memory-manager` on the `normal` model pool. See [Orchestration](docs/orchestration.md).
 
 ## Commands
 
@@ -134,15 +115,15 @@ The `orchestrator` owns execution and acceptance decisions, delegating all memor
 | `/gh-create-pr` | Commit, push, and create a GitHub pull request. | `build` |
 | `/knowledge [list\|search\|get] ...` | Browse or search project knowledge without modifying it. | — |
 | `/linear-stale-check` | Review open Linear issues for likely relevance. | `plan` |
-| `/memory` | Show task counts by status and knowledge topics with totals. | — |
-| `/memory-review` | Review all project knowledge and propose cleanup for user validation. | `memory-reviewer` |
+| `/memory` | Show L0 Brain Brief: counts, pinned rules, active tasks, recent knowledge and SQL health. | — |
+| `/memory-review` | Audit memory health and knowledge, and propose cleanup for user validation. | `memory-reviewer` |
 | `/release` | Prepare and execute a release with explicit confirmation. | — |
 | `/review-changes` | Review staged, unstaged, and untracked changes. | `code-reviewer` |
 | `/review-pr <source> <target>` | Review a branch diff into a target branch. | `code-reviewer` |
 | `/send-to [agent] <message>` | Continue a child session through the native subagent tool. | — |
 | `/session-context [limit]` | Analyze context usage for recent sessions. | — |
 | `/simplify-changes` | Simplify uncommitted changes. | `code-simplifier` |
-| `/task-board [list <status>\|done\|get <ID>]` | Show tasks as status columns without `done`, filter one status, or show one task. | — |
+| `/task-board [list <status>\|done\|search <text>\|events <ID>\|get <ID>]` | Show active tasks (paginated), search tasks/checkpoints, inspect events, or show one task. | — |
 | `/tests-coverage` | Run coverage and suggest fixes for failures. | `build` |
 
 The `/memory`, `/task-board` and `/knowledge` commands call a tool that returns Markdown.

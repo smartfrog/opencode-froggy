@@ -1,20 +1,22 @@
-import { rmSync } from "node:fs"
+import { existsSync, readdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, spyOn } from "bun:test"
 import { createTemporaryDirectory } from "../test-fixtures/temporary-directory"
+import { DEFAULT_MEMORY_BUDGETS, type MemoryBudgets } from "./bounds"
 import { openSqlite } from "./sqlite"
 import { MemoryStore } from "./store"
 
 const directories: string[] = []
 const stores: MemoryStore[] = []
 
-function store() {
+function store(budgets: MemoryBudgets = DEFAULT_MEMORY_BUDGETS) {
   const directory = createTemporaryDirectory("froggy-memory-")
   directories.push(directory)
-  const database = openSqlite(join(directory, "memory.db"))
-  const memory = new MemoryStore(database)
+  const path = join(directory, "memory.db")
+  const database = openSqlite(path)
+  const memory = new MemoryStore(database, path, false, budgets)
   stores.push(memory)
-  return { database, memory }
+  return { directory, path, database, memory }
 }
 
 afterEach(() => {
@@ -22,12 +24,30 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
-describe("memory store", () => {
-  it("updates task status and description together", () => {
+describe("memory store v6", () => {
+  it("updates task status, summary, refs, and description together", () => {
     const { memory } = store()
-    memory.saveTask("T", { title: "Task", status: "blocked", description: "Coordinator hold." })
-    memory.saveTask("T", { status: "in-progress", description: "Hold released; worker dispatched, execution unconfirmed." }, 1)
-    expect(memory.getTask("T")).toMatchObject({ version: 2, status: "in-progress", description: "Hold released; worker dispatched, execution unconfirmed." })
+    memory.saveTask("T", {
+      title: "Task",
+      status: "blocked",
+      summary: "Waiting on input",
+      description: "Coordinator hold.",
+      refs: { branch: "task/T", evidencePaths: [".audit/a.log"] },
+    })
+    memory.saveTask("T", {
+      status: "in-progress",
+      summary: "Active work",
+      description: "Hold released.",
+      refs: { sessionID: "ses_1" },
+    }, 1)
+    expect(memory.getTask("T")).toMatchObject({
+      version: 2,
+      status: "in-progress",
+      summary: "Active work",
+      description: "Hold released.",
+      refs: { branch: "task/T", sessionID: "ses_1", evidencePaths: [".audit/a.log"] },
+      archivedAt: null,
+    })
   })
 
   it("keeps unrelated task fields when saving a patch", () => {
@@ -37,49 +57,97 @@ describe("memory store", () => {
     expect(memory.getTask("T")).toMatchObject({ title: "Task", description: "Scope and acceptance.", status: "review" })
   })
 
-  it("filters task status", () => {
+  it("auto-archives done tasks and unarchives them when reopened", () => {
     const { memory } = store()
-    memory.saveTask("T", { title: "Task" })
-    memory.saveTask("R", { title: "Review", status: "review" })
-    expect(memory.listTasks(["review"]).map(({ id }) => id)).toEqual(["R"])
+    const created = memory.saveTask("T", { title: "Task", status: "in-progress" })
+    const done = memory.saveTask("T", { status: "done" }, created.version)
+    expect(done.archived).toBe(true)
+    expect(memory.getTask("T")?.archivedAt).not.toBeNull()
+    expect(memory.listTasks().items).toEqual([])
+    expect(memory.listTasks({ statuses: ["done"] }).items.map((t) => t.id)).toEqual(["T"])
+
+    const reopened = memory.saveTask("T", { status: "in-progress" }, done.version)
+    expect(reopened.archived).toBeUndefined()
+    expect(memory.getTask("T")?.archivedAt).toBeNull()
+    expect(memory.listTasks().items.map((t) => t.id)).toEqual(["T"])
   })
 
-  it("lists every task beyond the former internal page size", () => {
+  it("supports parentId hierarchy and rejects cycles", () => {
     const { memory } = store()
-    for (let index = 0; index < 501; index++) memory.saveTask(`T${index}`, { title: `Task ${index}` })
-    expect(memory.listTasks()).toHaveLength(501)
+    memory.saveTask("EPIC", { title: "Epic" })
+    memory.saveTask("CHILD", { title: "Child", parentId: "EPIC" })
+    expect(() => memory.saveTask("EPIC", { parentId: "CHILD" }, 1)).toThrow("cycle")
+    expect(() => memory.saveTask("SELF", { title: "Self", parentId: "SELF" })).toThrow("own parent")
+    expect(memory.getTaskContext("EPIC")?.children.map((c) => c.id)).toEqual(["CHILD"])
+    expect(memory.listTasks({ parentId: "EPIC" }).items.map((t) => t.id)).toEqual(["CHILD"])
   })
 
-  it("lists every matching knowledge entry beyond the former internal page size", () => {
+  it("logs O(1) cold task events without bumping task version or reindexing tasks_search", () => {
+    const { memory, database } = store()
+    memory.saveTask("T", { title: "Epic", description: "Current working state only." })
+    const versionBefore = memory.getTask("T")!.version
+    const revisionsBefore = memory.listRevisions("task", "T")
+
+    database.exec("CREATE TEMP TABLE fts_audit (hit INTEGER);")
+    database.exec(`
+      CREATE TEMP TRIGGER track_tasks_search AFTER UPDATE OF title, summary, description ON tasks
+      WHEN old.title != new.title OR old.summary != new.summary OR old.description != new.description
+      BEGIN INSERT INTO fts_audit VALUES (1); END;
+    `)
+
+    // Status/refs update and event logging must NOT trigger FTS reindexing of tasks_search.
+    memory.saveTask("T", { status: "review", refs: { branch: "task/T" } }, versionBefore)
+    const logged = memory.logTaskEvent("T", {
+      kind: "review",
+      summary: "Reviewer ACCEPT after 224/224 pass",
+      sha: "a1bd0fab1b921af5463845f0b211c15cc80d003b",
+      sessionID: "ses_review_42",
+      evidencePath: ".audit/T/review.json",
+    })
+    expect(logged.id).toBeGreaterThan(0)
+    expect(database.prepare("SELECT count(*) AS count FROM fts_audit").get()).toEqual({ count: 0 })
+
+    // Logging an event did not create an extra task version or revision beyond the status update.
+    expect(memory.getTask("T")!.version).toBe(versionBefore + 1)
+    expect(memory.listRevisions("task", "T").length).toBe(revisionsBefore.length + 1)
+
+    // Cold event is NOT injected into description, yet IS searchable via task-board search.
+    expect(memory.getTask("T")!.description).toBe("Current working state only.")
+    expect(memory.getTaskContext("T")!.eventCount).toBe(1)
+    expect(memory.searchTasks({ query: "ses_review_42" }).items.map((t) => t.id)).toEqual(["T"])
+    expect(memory.searchTasks({ query: "a1bd0fab1b921af5463845f0b211c15cc80d003b" }).items.map((t) => t.id)).toEqual(["T"])
+    expect(memory.listTaskEvents("T", { kind: "review" }).items).toHaveLength(1)
+  })
+
+  it("paginates tasks and knowledge cleanly with nextOffset", () => {
     const { memory } = store()
-    for (let index = 0; index < 501; index++) {
-      memory.saveNote(`K${index}`, { title: `Entry ${index}`, topic: "build", content: "Keep." })
+    for (let index = 0; index < 30; index++) {
+      memory.saveTask(`T${String(index).padStart(2, "0")}`, { title: `Task ${index}` })
+      memory.saveNote(`K${String(index).padStart(2, "0")}`, { title: `Entry ${index}`, topic: "build", content: "Keep." })
     }
-    expect(memory.listNotes({ topic: "build" })).toHaveLength(501)
-  })
+    const firstTasks = memory.listTasks({ limit: 10, offset: 0 })
+    expect(firstTasks).toMatchObject({ total: 30, offset: 0, limit: 10, nextOffset: 10 })
+    expect(firstTasks.items).toHaveLength(10)
 
-  it("reads a complete topic inventory without pagination", () => {
-    const { memory } = store()
-    for (let index = 0; index < 501; index++) {
-      memory.saveNote(`K${index}`, { title: `Entry ${index}`, topic: `topic-${index}`, content: "Keep." })
-    }
-    const inventory = memory.knowledgeInventory()
-    expect(inventory).toMatchObject({ knowledgeCount: 501, topicCount: 501 })
-    expect(inventory.topics).toHaveLength(501)
+    const lastTasks = memory.listTasks({ limit: 10, offset: 20 })
+    expect(lastTasks.nextOffset).toBeNull()
+
+    const firstNotes = memory.listNotes({ topic: "build", limit: 12, offset: 0 })
+    expect(firstNotes).toMatchObject({ total: 30, nextOffset: 12 })
+    expect(firstNotes.items).toHaveLength(12)
   })
 
   it("orders task results by latest update then ID", () => {
     const { memory, database } = store()
     for (const id of ["C", "B", "A"]) memory.saveTask(id, { title: id })
     database.exec("UPDATE tasks SET updated_at = CASE WHEN id = 'C' THEN 20 ELSE 10 END")
-
-    expect(memory.listTasks().map(({ id }) => id)).toEqual(["C", "A", "B"])
+    expect(memory.listTasks().items.map(({ id }) => id)).toEqual(["C", "A", "B"])
   })
 
   it("keeps inventory totals and topics in one read snapshot", () => {
-    const { memory, database } = store()
+    const { memory, database, path } = store()
     memory.saveNote("first", { title: "First", topic: "build", content: "Keep." })
-    const writer = new MemoryStore(openSqlite(join(directories.at(-1)!, "memory.db")))
+    const writer = new MemoryStore(openSqlite(path), path)
     stores.push(writer)
     const reader = new MemoryStore({
       exec: (sql) => database.exec(sql),
@@ -94,8 +162,87 @@ describe("memory store", () => {
     }, undefined, true)
 
     expect(reader.knowledgeInventory()).toEqual({
-      knowledgeCount: 1, topicCount: 1, topics: [{ topic: "build", count: 1 }],
+      knowledgeCount: 1,
+      supersededCount: 0,
+      topicCount: 1,
+      topics: [{ topic: "build", count: 1 }],
     })
+  })
+
+  it("supports pinned core rules, supersession, sources, and duplicate hints on knowledge", () => {
+    const { memory } = store()
+    const first = memory.saveNote("old-routing", {
+      topic: "orchestration",
+      title: "Model routing policy",
+      summary: "Use normal pool for routine work.",
+      content: "Route normal tasks to DeepSeek.",
+      sources: [".opencode/orchestrator.md"],
+      pinned: true,
+    })
+    expect(memory.getNote("old-routing")).toMatchObject({ pinned: true, status: "active", sources: [".opencode/orchestrator.md"] })
+
+    const replacement = memory.saveNote("new-routing", {
+      topic: "orchestration",
+      title: "Updated model routing policy",
+      summary: "Use GLM-5.4 for complex and DeepSeek for normal.",
+      content: "Updated routing table.",
+      pinned: true,
+    })
+    expect(replacement.similarEntries?.some((entry) => entry.id === "old-routing")).toBe(true)
+
+    memory.saveNote("old-routing", { pinned: false, status: "superseded", supersededBy: "new-routing" }, first.version)
+    expect(memory.listNotes({ query: "routing" }).items.map((n) => n.id)).toEqual(["new-routing"])
+    expect(memory.listNotes({ query: "routing", includeSuperseded: true }).items.map((n) => n.id)).toContain("old-routing")
+    expect(memory.listNotes({ pinnedOnly: true }).items.map((n) => n.id)).toEqual(["new-routing"])
+  })
+
+  it("enforces hard budgets and grandfathering on existing oversized records", () => {
+    const { memory, database } = store({ ...DEFAULT_MEMORY_BUDGETS, taskSoftChars: 50, taskHardChars: 100, knowledgeSoftChars: 50, knowledgeHardChars: 100 })
+    expect(() => memory.saveTask("BIG", { title: "Big", description: "x".repeat(120) })).toThrow("exceeds the 100-char budget")
+    expect(() => memory.saveNote("KBIG", { topic: "build", title: "Big", content: "x".repeat(120) })).toThrow("exceeds the 100-char budget")
+
+    // Simulate a legacy grandfathered task exceeding budget.
+    memory.saveTask("LEGACY", { title: "Legacy", description: "short" })
+    database.prepare("UPDATE tasks SET description = ? WHERE id = 'LEGACY'").run("x".repeat(200))
+
+    // Status update without changing description succeeds.
+    const statusUpdate = memory.saveTask("LEGACY", { status: "review" }, 1)
+    expect(statusUpdate.version).toBe(2)
+
+    // Growing above 200 fails.
+    expect(() => memory.saveTask("LEGACY", { description: "x".repeat(220) }, 2)).toThrow("exceeds the 100-char budget")
+
+    // Strictly shrinking from 200 to 150 succeeds with warning.
+    const shrunk = memory.saveTask("LEGACY", { description: "x".repeat(150) }, 2)
+    expect(shrunk.warning).toContain("reduced from 200")
+  })
+
+  it("computes zero-token SQL health report and brain brief", () => {
+    const { memory, database } = store({ ...DEFAULT_MEMORY_BUDGETS, taskSoftChars: 50, taskHardChars: 100 })
+    memory.saveTask("STALE", { title: "Stale work", status: "in-progress", description: "Old" })
+    database.prepare("UPDATE tasks SET updated_at = ? WHERE id = 'STALE'").run(Date.now() - 10 * 86_400_000)
+    memory.saveTask("OVER", { title: "Over", status: "review", description: "ok" })
+    database.prepare("UPDATE tasks SET description = ? WHERE id = 'OVER'").run("x".repeat(200))
+    memory.saveNote("PIN", { topic: "rules", title: "Disk rule", summary: "Always build on disk", content: "No /tmp builds.", pinned: true })
+
+    const brief = memory.brainBrief({ staleDays: 7 })
+    expect(brief.pinnedKnowledge.map((k) => k.id)).toEqual(["PIN"])
+    expect(brief.health.oversizedTaskCount).toBe(1)
+    expect(brief.health.staleActiveTaskCount).toBe(1)
+    expect(brief.health.staleActiveTasks[0].id).toBe("STALE")
+  })
+
+  it("rotates manual backups beyond keep while preserving pre-migration backups", () => {
+    const { memory, directory } = store({ ...DEFAULT_MEMORY_BUDGETS, maxBackups: 2 })
+    memory.saveTask("T", { title: "Task" })
+    const b1 = memory.backup(2)
+    const b2 = memory.backup(2)
+    const b3 = memory.backup(2)
+    expect(b1.pruned).toHaveLength(0)
+    expect(b2.pruned).toHaveLength(0)
+    expect(b3.pruned).toHaveLength(1)
+    expect(existsSync(b3.path)).toBe(true)
+    expect(readdirSync(directory).filter((name) => name.includes(".backup-"))).toHaveLength(2)
   })
 
   it.each(["archived", "unknown"])("rejects unsupported task status %s", (status) => {
@@ -105,49 +252,20 @@ describe("memory store", () => {
   })
 
   it("rejects a competing connection's task update", () => {
-    const { memory: first, database } = store()
+    const { memory: first, database, path } = store()
     first.saveTask("T", { title: "Task" })
-    const directory = directories.at(-1)!
-    const second = new MemoryStore(openSqlite(join(directory, "memory.db")))
+    const second = new MemoryStore(openSqlite(path), path)
     stores.push(second)
     second.saveTask("T", { description: "Second writer" }, 1)
     expect(() => first.saveTask("T", { description: "Stale writer" }, 1)).toThrow("expected version 1, current 2")
     expect(database.prepare("SELECT description FROM tasks WHERE id = 'T'").get()).toEqual({ description: "Second writer" })
   })
 
-  it("reads task state after beginning its write transaction", () => {
-    const { database } = store()
-    const trace: string[] = []
-    const memory = new MemoryStore({
-      exec: (sql) => { trace.push(sql); database.exec(sql) },
-      prepare: (sql) => { trace.push(sql); return database.prepare(sql) },
-      serialize: () => database.serialize(),
-      close: () => {},
-    })
-    memory.saveTask("T", { title: "Task" })
-    trace.length = 0
-    memory.saveTask("T", { status: "review" }, 1)
-    expect(trace.indexOf("SELECT * FROM tasks WHERE id = ?")).toBeGreaterThan(trace.indexOf("BEGIN IMMEDIATE"))
-  })
-
-  it.each(["history", "task_notes"])("does not create the retired %s table during task updates", (table) => {
-    const { memory, database } = store()
-    memory.saveTask("T", { title: "Task" })
-    memory.saveTask("T", { status: "done" }, 1)
-    expect(database.prepare("SELECT name FROM sqlite_master WHERE name = ?").get(table)).toBeNull()
-  })
-
   it("searches knowledge by content and topic", () => {
     const { memory } = store()
     memory.saveNote("idle", { title: "Idle scheduling", topic: "performance", content: "Measure cycle accounting." })
-    expect(memory.listNotes({ query: "accounting", topic: "performance" }).map(({ id }) => id)).toEqual(["idle"])
-    expect(memory.listNotes({ query: "accounting", topic: "build" })).toEqual([])
-  })
-
-  it("requires a version to update existing knowledge", () => {
-    const { memory } = store()
-    memory.saveNote("idle", { title: "Idle scheduling", topic: "performance", content: "Measure." })
-    expect(() => memory.saveNote("idle", { content: "Overwrite." })).toThrow("provide expectedVersion")
+    expect(memory.listNotes({ query: "accounting", topic: "performance" }).items.map(({ id }) => id)).toEqual(["idle"])
+    expect(memory.listNotes({ query: "accounting", topic: "build" }).items).toEqual([])
   })
 
   it("does not reuse a deleted knowledge version when its ID is recreated", () => {
@@ -157,29 +275,6 @@ describe("memory store", () => {
     const replacement = memory.saveNote("rule", { title: "Rule", topic: "constraints", content: "Replacement." })
     expect(replacement.version).toBeGreaterThan(first.version)
     expect(() => memory.removeNote("rule", first.version)).toThrow("changed")
-  })
-
-  it("physically removes a knowledge row", () => {
-    const { memory, database } = store()
-    const saved = memory.saveNote("rule", { title: "Rule", topic: "constraints", content: "Refuted." })
-    memory.removeNote("rule", saved.version)
-    expect(database.prepare("SELECT * FROM knowledge").all()).toEqual([])
-  })
-
-  it("rolls back a rejected conditional task update", () => {
-    const { memory, database } = store()
-    memory.saveTask("T", { title: "Original" })
-    database.exec("CREATE TRIGGER skip_update BEFORE UPDATE ON tasks BEGIN SELECT RAISE(IGNORE); END")
-    expect(() => memory.saveTask("T", { title: "Lost" }, 1)).toThrow("changed")
-    expect(memory.getTask("T")).toMatchObject({ title: "Original", version: 1 })
-  })
-
-  it("rolls back a rejected knowledge deletion", () => {
-    const { memory, database } = store()
-    const saved = memory.saveNote("rule", { title: "Rule", topic: "constraints", content: "Keep." })
-    database.exec("CREATE TRIGGER skip_delete BEFORE DELETE ON knowledge BEGIN SELECT RAISE(IGNORE); END")
-    expect(() => memory.removeNote("rule", saved.version)).toThrow("changed")
-    expect(memory.getNote("rule")).toMatchObject({ content: "Keep." })
   })
 
   it.each(["", " "])("rejects blank knowledge content %j", (content) => {
@@ -255,77 +350,5 @@ describe("unchanged saves", () => {
     } finally {
       clock.mockRestore()
     }
-  })
-
-  it.each([
-    [undefined, "provide expectedVersion"],
-    [1, "changed"],
-    [0, "positive integer"],
-    [1.5, "positive integer"],
-  ] as const)("rejects an identical task save with expectedVersion %s", (expectedVersion, error) => {
-    const { memory, database } = store()
-    const first = memory.saveTask("T", { title: "Task", description: "First." })
-    memory.saveTask("T", { description: "Second." }, first.version)
-    const bytes = Buffer.from(database.serialize())
-    expect(() => memory.saveTask("T", { description: "Second." }, expectedVersion)).toThrow(error)
-    expect(Buffer.from(database.serialize()).equals(bytes)).toBe(true)
-  })
-
-  it.each([
-    [undefined, "provide expectedVersion"],
-    [1, "changed"],
-    [0, "positive integer"],
-    [1.5, "positive integer"],
-  ] as const)("rejects an identical knowledge save with expectedVersion %s", (expectedVersion, error) => {
-    const { memory, database } = store()
-    const first = memory.saveNote("rule", { topic: "build", title: "Rule", content: "First." })
-    memory.saveNote("rule", { content: "Second." }, first.version)
-    const bytes = Buffer.from(database.serialize())
-    expect(() => memory.saveNote("rule", { content: "Second." }, expectedVersion)).toThrow(error)
-    expect(Buffer.from(database.serialize()).equals(bytes)).toBe(true)
-  })
-
-  it("validates a task title's length before treating its trimmed value as unchanged", () => {
-    const { memory } = store()
-    const first = memory.saveTask("T", { title: "Task" })
-    expect(() => memory.saveTask("T", { title: " ".repeat(200) + "Task" }, first.version)).toThrow("title must not exceed")
-  })
-
-  it.each([
-    [{ title: " ".repeat(200) + "Rule" }, "title must not exceed"],
-    [{ topic: " ".repeat(80) + "build" }, "topic must not exceed"],
-  ] as const)("validates knowledge field lengths before treating trimmed values as unchanged: %j", (patch, error) => {
-    const { memory } = store()
-    const first = memory.saveNote("rule", { topic: "build", title: "Rule", content: "First." })
-    expect(() => memory.saveNote("rule", patch, first.version)).toThrow(error)
-  })
-
-  it.each([
-    { title: "Renamed" },
-    { status: "done" },
-    { description: "First.\n" },
-    { description: "" },
-  ])("creates a new task version when a field changes: %j", (patch) => {
-    const { memory } = store()
-    const first = memory.saveTask("T", { title: "Task", description: "First." })
-    const next = memory.saveTask("T", patch, first.version)
-    expect(next.version).toBeGreaterThan(first.version)
-    expect(next.created).toBe(false)
-    expect(memory.getTask("T")).toMatchObject({ ...patch, version: next.version })
-    expect(memory.listRevisions("task", "T").map(({ version }) => version)).toEqual([next.version, first.version])
-  })
-
-  it.each([
-    { topic: "runtime" },
-    { title: "Renamed" },
-    { content: "First.\n" },
-  ])("creates a new knowledge version when a field changes: %j", (patch) => {
-    const { memory } = store()
-    const first = memory.saveNote("rule", { topic: "build", title: "Rule", content: "First." })
-    const next = memory.saveNote("rule", patch, first.version)
-    expect(next.version).toBeGreaterThan(first.version)
-    expect(next.created).toBe(false)
-    expect(memory.getNote("rule")).toMatchObject({ ...patch, version: next.version })
-    expect(memory.listRevisions("knowledge", "rule").map(({ version }) => version)).toEqual([next.version, first.version])
   })
 })

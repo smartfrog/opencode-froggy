@@ -28,22 +28,16 @@ This page explains the working model. It intentionally avoids plugin internals.
 | `orchestrator` | Execution decisions, task state, delegation, integration, final reporting | Product commitments or unverified acceptance |
 | Workers | A bounded deliverable, checks, evidence, blockers | Coordination state or independent approval |
 | `code-reviewer` | Independent review of a non-trivial change set | Implementing the change |
-| `memory-manager` | All task/knowledge writes, scoped curation, restoration and backups | Execution decisions, authorization, acceptance |
+| `memory-manager` | Knowledge curation, applying validated `/memory-review` proposals, legacy compaction, backups and recovery | Routine task updates, execution decisions, authorization, acceptance |
+| `memory-reviewer` | Read-only memory health and knowledge audit | Any mutation, backup or delegation |
 
 The separation is deliberate:
 
-- **The orchestrator owns execution and acceptance decisions and delegates their persistence.**
-- **The memory-manager is the sole task/knowledge writer and curates scoped prose.**
-- **All agents may read project memory directly.**
-- **Only the memory-manager saves, edits, removes or restores records and creates verified backups.**
+- **Coordinators (`orchestrator`, `product-owner`, `build`) write `task-board` directly** in a single tool call: bounded working state (`save`/`edit`, ≤ 4,000 chars, latest-only `refs`) plus O(1) cold checkpoint logs (`task-board log` for deliveries, reviews, builds, SHAs and evidence paths).
+- **`memory-manager` curates durable `knowledge` on demand** (recommended on the `normal` economy model pool), applies user-validated `/memory-review` proposals, and compacts oversized legacy records when asked.
+- **All agents read project memory directly**, starting with the compact L0 brief (`memory-overview`) before targeted `search`/`get`/`grep`. Workers remain read-only.
 
-The orchestrator sends affected IDs/fields, intended changes, decisions, facts and evidence to the manager for every write, including review/session/workspace/recovery references. Draft text is allowed; whole-record reconstruction or transmission is not required. The manager reads required affected current context, reusing valid context, and searches relevant existing knowledge for duplicates. Clean only scoped redundancy/obsolete prose and preserve facts, scope, negation, uncertainty, constraints and operator decisions. Do not silently refuse/change execution or acceptance decisions as an editorial preference; report contradictions. All instructions below to record, update or mark task state mean manager persistence, not direct orchestrator writes.
-
-Prefer local exact-text `edit` with relevant context for local changes, `save` for metadata or real consolidation. Reading for understanding is independent of emitting a whole document: whole-description/content replacement still requires a FULL version-consistent read. Single-record literal body `grep` helps locate relevant context and current versions. Conflicts and partial writes remain visible.
-
-Before delegating knowledge curation, ask what future decision it improves. Group available useful candidates in one bounded pass with verified facts, decisions, affected IDs, obsolete conclusions and evidence. Existing-record corrections or explicit memory requests may justify curation; status, tests, reminders, review references or unchanged state alone do not. Persist needed task/recovery references promptly and curate explicit retention requests or important confirmed findings while blocked or in progress, without waiting for done. The manager may return `No change`.
-
-The manager verifies in its own context and returns compact IDs, versions, outcome, meaningful refused/ambiguous items, blockers and next action. The orchestrator checks the handback and requests decision-critical details only when needed; no full-record echo or parent readback by default. Irrelevant or duplicate knowledge proposals may yield `No change`. Length alone does not justify discarding content. Keep one manager per scoped record until handback. No automatic global sweep or always-new-knowledge rule. See [Project memory](memory.md) for safeguards.
+Before delegating knowledge curation, ask what future decision it improves. Group available durable learnings in one bounded pass on the `normal` model pool; status transitions, test runs, and review verdicts belong in `task-board log`, not `knowledge`. See [Project memory](memory.md) for the four-layer schema v6 model, budgets and manual migration.
 
 ## Product owner
 
@@ -70,7 +64,7 @@ flowchart LR
 
 Use the product owner when the objective is ambiguous, when priorities or acceptance criteria are missing, or when the work needs a meaningful scope decision. Use the orchestrator when the objective is actionable and the remaining choices are execution details.
 
-The product owner does not write task or knowledge records directly. It supplies product decisions for memory-manager publication and hands execution context to the orchestrator. Publishing tasks still does not authorize development.
+The product owner writes initial tasks directly into `task-board` (with concise `summary` and description ≤ 4,000 chars) and hands execution context to the orchestrator. Durable project knowledge curation may be delegated to `memory-manager`. Publishing tasks still does not authorize development.
 
 ## Git flow
 
@@ -95,7 +89,7 @@ flowchart LR
     R -->|corrections| W
     R --> I[Integrate and verify exact revision]
     I --> O
-    O --> T[Memory-manager persists changed task state]
+    O --> T[Direct task-board update & O(1) log]
     T --> O
     O --> F[Report outcome and remaining gaps]
 ```

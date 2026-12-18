@@ -15,7 +15,6 @@ import {
   createMemoryBackupTool,
   createMemoryReviewTool,
   createMemoryOverviewTool,
-  createMemoryConsolidationTool,
   createAgentPromoteTool,
 } from "./tools"
 import { buildSkillActivationBlock } from "./skill-activation"
@@ -25,8 +24,9 @@ import { migrateAgentCopies } from "./agent-migration"
 import { createOrchestratorLoop } from "./orchestrator-loop"
 import { createOrchestratorClients } from "./orchestrator-api"
 import { createSessionContextClient } from "./session-context-api"
-import { createMemoryConsolidator } from "./memory-consolidation"
-import { activateProjectMemory } from "./memory/project"
+import { resolveMemoryBudgets } from "./memory/bounds"
+import { inspectProjectMemorySchema } from "./memory/project"
+import { TASK_WRITER_AGENTS } from "./memory/tool-input"
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -36,11 +36,28 @@ const AGENT_DIR = join(PLUGIN_ROOT, "agent")
 const COMMAND_DIR = join(PLUGIN_ROOT, "command")
 const SKILL_DIR = join(PLUGIN_ROOT, "skill")
 
+const COMPACTION_MEMORY_REMINDER =
+  "Preserve active task IDs and key user constraints in the summary. After compaction, call memory-overview once if project state needs reloading."
+
 export default Plugin.define({
   id: "opencode-froggy",
   async setup(ctx) {
-    const memoryActivation = activateProjectMemory(ctx.location.project.canonical)
-    if (memoryActivation) log("[memory] activated consolidation schema", memoryActivation)
+    if (ctx.options?.memoryConsolidation !== undefined) {
+      log("[memory] options.memoryConsolidation is deprecated and ignored in schema v6")
+    }
+    const memoryBudgets = resolveMemoryBudgets(ctx.options?.memory)
+    try {
+      const mismatch = inspectProjectMemorySchema(ctx.location.project.canonical)
+      if (mismatch) {
+        log("[memory] manual schema migration required", {
+          ...mismatch,
+          command: `bun run scripts/migrate-memory-v6.ts "${ctx.location.project.canonical}"`,
+        })
+      }
+    } catch (error) {
+      log("[memory] schema inspection failed", { error: String(error) })
+    }
+
     const agents = loadAgents(AGENT_DIR)
     const skills = loadSkills(SKILL_DIR)
     const emptyInstall = { installed: [] as string[], skipped: [] as string[], updated: [] as string[] }
@@ -95,23 +112,14 @@ export default Plugin.define({
       verifySession: orchestratorClients.verifySession,
     })
     const agentPromoteTool = createAgentPromoteTool(ctx.agent, modes.set, Object.keys(agents))
-    const memoryConsolidationEnabled = ctx.options?.memoryConsolidation ?? true
-    if (typeof memoryConsolidationEnabled !== "boolean") throw new Error("memoryConsolidation must be a boolean")
-    const memoryConsolidator = createMemoryConsolidator({
-      directory: ctx.location.project.canonical,
-      projectID: ctx.location.project.id,
-      session: ctx.session,
-      enabled: memoryConsolidationEnabled,
-    })
 
     // Memory is shared across worktrees; the loop above belongs to this location.
     const tools = [
-      createTaskBoardTool(ctx.location.project.canonical),
-      createKnowledgeTool(ctx.location.project.canonical),
-      createMemoryBackupTool(ctx.location.project.canonical),
-      createMemoryReviewTool(ctx.location.project.canonical),
-      createMemoryOverviewTool(ctx.location.project.canonical),
-      createMemoryConsolidationTool(ctx.location.project.canonical, memoryConsolidator),
+      createTaskBoardTool(ctx.location.project.canonical, memoryBudgets),
+      createKnowledgeTool(ctx.location.project.canonical, memoryBudgets),
+      createMemoryBackupTool(ctx.location.project.canonical, memoryBudgets),
+      createMemoryReviewTool(ctx.location.project.canonical, memoryBudgets),
+      createMemoryOverviewTool(ctx.location.project.canonical, memoryBudgets),
       gitingestTool,
       pdfToMarkdownTool,
       listChildSessionsTool,
@@ -134,23 +142,28 @@ export default Plugin.define({
       tools: tools.map((tool) => tool.name),
     })
 
-    if (skillActivationBlock) {
-      await ctx.session.hook("context", (event) => {
+    await ctx.session.hook("context", (event) => {
+      if (skillActivationBlock) {
         event.system.push({ type: "text", text: skillActivationBlock })
-      })
-    }
+      }
+      const agent = typeof event.agent === "string" ? event.agent : ""
+      if (agent && event.tools) {
+        if (!TASK_WRITER_AGENTS.has(agent)) {
+          delete event.tools["memory-backup"]
+        }
+        if (agent !== "memory-reviewer" && !TASK_WRITER_AGENTS.has(agent)) {
+          delete event.tools["memory-review"]
+        }
+      }
+    })
+
+    await ctx.session.hook("compaction", (event) => {
+      event.system.push({ type: "text", text: COMPACTION_MEMORY_REMINDER })
+    })
 
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-          if (event.type === "session.idle") {
-            try {
-              await memoryConsolidator.onIdle(event.data.sessionID)
-            } catch (error) {
-              log("[memory-consolidation] handback check failed", { sessionID: event.data.sessionID, error: String(error) })
-            }
-            continue
-          }
           if (event.type !== "session.deleted") continue
           const { sessionID } = event.data
           log("[event] session.deleted", { sessionID })

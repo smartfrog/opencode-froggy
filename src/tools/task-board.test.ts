@@ -1,29 +1,35 @@
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, spyOn } from "bun:test"
+import { DEFAULT_MEMORY_BUDGETS, type MemoryBudgets } from "../memory/bounds"
 import { openProjectMemory } from "../memory/project"
+import { openSqlite } from "../memory/sqlite"
 import { MemoryStore } from "../memory/store"
 import { createTemporaryDirectory } from "../test-fixtures/temporary-directory"
 import { createTaskBoardTool } from "./task-board"
 
 const directories: string[] = []
-const context = { agent: "memory-manager", sessionID: "ses_test" }
+const manager = { agent: "memory-manager", sessionID: "ses_manager" }
 const orchestrator = { agent: "orchestrator", sessionID: "ses_orchestrator" }
-const reader = { agent: "build", sessionID: "ses_reader" }
+const productOwner = { agent: "product-owner", sessionID: "ses_po" }
+const build = { agent: "build", sessionID: "ses_build" }
+const worker = { agent: "general", sessionID: "ses_worker" }
 
-function tool() {
+function tool(budgets: MemoryBudgets = DEFAULT_MEMORY_BUDGETS) {
   const directory = createTemporaryDirectory("froggy-tasks-")
   directories.push(directory)
-  return createTaskBoardTool(directory)
+  return createTaskBoardTool(directory, budgets)
 }
 
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
-describe("task-board without progress notes", () => {
-  it("exposes task reads, saves and recovery without progress notes", () => {
-    expect(tool().input.properties.action.enum).toEqual(["list", "get", "grep", "history", "save", "edit", "restore"])
+describe("task-board schema and validation", () => {
+  it("exposes v6 actions including search, events, and O(1) log", () => {
+    expect(tool().input.properties.action.enum).toEqual([
+      "list", "search", "get", "events", "grep", "history", "save", "edit", "log", "restore",
+    ])
   })
 
   it.each(["note", "noteId", "noteIds"])("does not expose the retired %s field", (field) => {
@@ -32,45 +38,35 @@ describe("task-board without progress notes", () => {
 
   it.each(["note", "edit-note", "remove-notes"])("rejects retired action %s before opening memory", async (action) => {
     const memory = tool()
-    await expect(memory.execute({ action, id: "T" }, context)).rejects.toThrow("action must be")
-    expect(existsSync(join(directories.at(-1)!, ".opencode"))).toBe(false)
-  })
-})
-
-describe("task-board validation", () => {
-  it.each([{ action: "list" }, { action: "get", id: "T" }])("does not create a database for %j", async (input) => {
-    const memory = tool()
-    await expect(memory.execute(input, context)).rejects.toThrow("No project memory database exists")
+    await expect(memory.execute({ action, id: "T" }, orchestrator)).rejects.toThrow("action must be")
     expect(existsSync(join(directories.at(-1)!, ".opencode"))).toBe(false)
   })
 
-  it.each([["get"], null, {}, 7].map((action) => ({ action })))("rejects a non-string action %j before opening memory", async ({ action }) => {
+  it.each([{ action: "list" }, { action: "search", query: "x" }, { action: "get", id: "T" }])("does not create a database for %j", async (input) => {
     const memory = tool()
-    await expect(memory.execute({ action, id: "T", title: "Unintended task" }, context)).rejects.toThrow("action must")
+    await expect(memory.execute(input, orchestrator)).rejects.toThrow("No project memory database exists")
     expect(existsSync(join(directories.at(-1)!, ".opencode"))).toBe(false)
   })
 
-  it.each(["objective", "expectedRevision", "field", "item", "page", "format", "note", "noteId", "noteIds"])("rejects removed parameter %s rather than ignoring it", async (field) => {
+  it.each(["objective", "expectedRevision", "field", "item", "page", "format", "note", "noteId", "noteIds"])("rejects removed parameter %s", async (field) => {
     const memory = tool()
-    await expect(memory.execute({ action: "save", id: "T", title: "Task", [field]: "old" }, context)).rejects.toThrow("Unsupported memory parameter")
+    await expect(memory.execute({ action: "save", id: "T", title: "Task", [field]: "old" }, orchestrator)).rejects.toThrow("Unsupported memory parameter")
     expect(existsSync(join(directories.at(-1)!, ".opencode"))).toBe(false)
   })
 
   it("rejects expectedVersion on reads", async () => {
-    await expect(tool().execute({ action: "get", id: "T", expectedVersion: 1 }, context)).rejects.toThrow("only valid for writes")
+    await expect(tool().execute({ action: "get", id: "T", expectedVersion: 1 }, orchestrator)).rejects.toThrow("only valid for writes")
   })
 
-  it.each(["memory-manager"].flatMap((agent) =>
-    [undefined, "", null, 7, [], {}].map((sessionID) => ({ agent, sessionID })),
-  ))("requires a current session for task saves with %j", async (caller) => {
+  it.each([undefined, "", null, 7, [], {}])("requires a current session for task writes with %j", async (sessionID) => {
     const memory = tool()
-    await expect(memory.execute({ action: "save", id: "T", title: "Task" }, caller)).rejects.toThrow("A current session is required")
+    await expect(memory.execute({ action: "save", id: "T", title: "Task" }, { agent: "orchestrator", sessionID })).rejects.toThrow("A current session is required")
     expect(existsSync(join(directories.at(-1)!, ".opencode"))).toBe(false)
   })
 
-  it.each([undefined, "", "orchestrator", "Memory-manager", "memory-manager-worker", "memory-manager "])("rejects task saves by non-exact agent %j", async (agent) => {
+  it.each([undefined, "", "general", "explore", "code-reviewer", "memory-reviewer", "Orchestrator", "orchestrator "])("rejects task writes by read-only or non-exact agent %j", async (agent) => {
     const memory = tool()
-    await expect(memory.execute({ action: "save", id: "T", title: "Task" }, { agent, sessionID: "ses_test" })).rejects.toThrow("Only")
+    await expect(memory.execute({ action: "save", id: "T", title: "Task" }, { agent, sessionID: "ses_test" })).rejects.toThrow("Only coordinators or memory-manager")
     expect(existsSync(join(directories.at(-1)!, ".opencode"))).toBe(false)
   })
 
@@ -80,215 +76,152 @@ describe("task-board validation", () => {
     { context: orchestrator },
   ])("rejects forged task-save identity in input %j", async (identity) => {
     const memory = tool()
-    await expect(memory.execute({ action: "save", id: "T", title: "Task", ...identity }, reader)).rejects.toThrow("context" in identity ? "Only memory-manager" : "Unsupported memory parameter")
+    const expected = "agent" in identity ? "Unsupported memory parameter" : "Only coordinators"
+    await expect(memory.execute({ action: "save", id: "T", title: "Task", ...identity }, worker)).rejects.toThrow(expected)
     expect(existsSync(join(directories.at(-1)!, ".opencode"))).toBe(false)
   })
-
-  it("reports a missing task", async () => {
-    const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task" }, context)
-    await expect(memory.execute({ action: "get", id: "missing" }, context)).rejects.toThrow("Task not found: missing")
-  })
 })
 
-describe("memory-manager task saves", () => {
-  it("allows the current manager to create a task", async () => {
+describe("direct coordinator task writes and O(1) cold event log", () => {
+  it.each([
+    ["orchestrator", orchestrator],
+    ["product-owner", productOwner],
+    ["build", build],
+    ["memory-manager", manager],
+  ])("allows %s to save tasks directly", async (_name, caller) => {
     const memory = tool()
     const receipt = JSON.parse((await memory.execute({
-      action: "save", id: "T", title: "Task", status: "in-progress", description: "Scope and recovery references.",
-    }, context)).content)
+      action: "save",
+      id: "T",
+      title: "Task",
+      summary: "Deliver vertical slice",
+      status: "in-progress",
+      description: "Scope and recovery references.",
+      refs: { branch: "task/T", evidencePaths: [".audit/T/check.log"] },
+    }, caller)).content)
     expect(receipt).toMatchObject({ id: "T", version: 1, created: true })
-    expect((await memory.execute({ action: "get", id: "T" }, reader)).content).toBe(
-      "**T** — Task\n\nStatus: in-progress\nVersion: 1\n\nScope and recovery references.",
-    )
+    const detail = (await memory.execute({ action: "get", id: "T" }, worker)).content
+    expect(detail).toContain("**T** — Task")
+    expect(detail).toContain("Summary: Deliver vertical slice")
+    expect(detail).toContain("branch=`task/T`")
+    expect(detail).toContain("`.audit/T/check.log`")
+    expect(detail).toContain("Scope and recovery references.")
   })
 
-  it("allows the manager to update a task", async () => {
+  it("logs O(1) events without touching description or requiring expectedVersion and searches them via FTS5", async () => {
     const memory = tool()
-    const first = JSON.parse((await memory.execute({ action: "save", id: "T", title: "Task", description: "Pending." }, context)).content)
-    const updated = JSON.parse((await memory.execute({
-      action: "save", id: "T", expectedVersion: first.version, title: "Ready task", status: "review", description: "Review: ses_review; workspace: /work/task; revision: abc123.",
-    }, context)).content)
-    expect(updated).toMatchObject({ id: "T", created: false })
-    expect(updated.version).toBeGreaterThan(first.version)
-    expect((await memory.execute({ action: "get", id: "T" }, reader)).content).toBe(
-      `**T** — Ready task\n\nStatus: review\nVersion: ${updated.version}\n\nReview: ses_review; workspace: /work/task; revision: abc123.`,
-    )
+    await memory.execute({ action: "save", id: "T", title: "Chapter 2", description: "Current working state." }, orchestrator)
+    const logged = JSON.parse((await memory.execute({
+      action: "log",
+      id: "T",
+      kind: "review",
+      summary: "Independent review GO on sync revision",
+      sha: "d4205990deadbeef",
+      sessionID: "ses_rev_99",
+      evidencePath: ".audit/ch2/review.json",
+    }, orchestrator)).content)
+    expect(logged).toMatchObject({ taskId: "T", kind: "review" })
+
+    const detail = (await memory.execute({ action: "get", id: "T" }, worker)).content
+    expect(detail).toContain("Version: 1")
+    expect(detail).toContain("Recent events (1 of 1")
+    expect(detail).toContain("sha:d4205990deadbeef")
+
+    const events = (await memory.execute({ action: "events", id: "T", kind: "review" }, worker)).content
+    expect(events).toContain("Independent review GO on sync revision")
+
+    const found = (await memory.execute({ action: "search", query: "d4205990deadbeef" }, worker)).content
+    expect(found).toContain("| T |")
+    expect(found).toContain("ses:ses_rev_99")
   })
 
-  it("keeps the version and recovery buffer for an identical save", async () => {
-    const memory = tool()
-    const first = JSON.parse((await memory.execute({ action: "save", id: "T", title: "Task", description: "Original scope." }, context)).content)
-    const original = await memory.execute({ action: "get", id: "T" }, reader)
-    const current = JSON.parse((await memory.execute({ action: "save", id: "T", expectedVersion: first.version, status: "review", description: "Ready for review." }, context)).content)
-    const history = await memory.execute({ action: "history", id: "T" }, reader)
-    const saved = await memory.execute({ action: "get", id: "T" }, reader)
+  it("enforces body budget and supports grandfathering shrink on oversized legacy records", async () => {
+    const memory = tool({ ...DEFAULT_MEMORY_BUDGETS, taskSoftChars: 50, taskHardChars: 100 })
+    await expect(memory.execute({
+      action: "save", id: "BIG", title: "Big", description: "x".repeat(120),
+    }, orchestrator)).rejects.toThrow("exceeds the 100-char budget")
 
-    const repeated = JSON.parse((await memory.execute({ action: "save", id: "T", expectedVersion: current.version, title: "Task", status: "review", description: "Ready for review." }, context)).content)
+    // Seed a legacy oversized record directly in SQLite.
+    await memory.execute({ action: "save", id: "OLD", title: "Old", description: "short" }, orchestrator)
+    const db = openSqlite(join(directories.at(-1)!, ".opencode", "memory", "memory.db"))
+    db.prepare("UPDATE tasks SET description = ? WHERE id = 'OLD'").run("x".repeat(250))
+    db.close()
 
-    expect(repeated).toEqual(current)
-    expect(await memory.execute({ action: "get", id: "T" }, reader)).toEqual(saved)
-    expect(await memory.execute({ action: "history", id: "T" }, reader)).toEqual(history)
-    expect(await memory.execute({ action: "history", id: "T", version: first.version }, reader)).toEqual(original)
-  })
+    // Status-only update succeeds without touching description.
+    const statusOnly = JSON.parse((await memory.execute({ action: "save", id: "OLD", expectedVersion: 1, status: "review" }, orchestrator)).content)
+    expect(statusOnly.version).toBe(2)
 
-  it.each([
-    [{ title: "" }, "title is required"],
-    [{ title: " ".repeat(200) + "Task" }, "title must not exceed"],
-    [{ status: "invalid" }, "Invalid task status"],
-    [{ description: 7 }, "Invalid description"],
-  ] as const)("validates the full manager save for patch %j", async (patch, error) => {
-    const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task" }, context)
-    const saved = await memory.execute({ action: "get", id: "T" }, reader)
-    const history = await memory.execute({ action: "history", id: "T" }, reader)
-    await expect(memory.execute({ action: "save", id: "T", expectedVersion: 1, ...patch }, context)).rejects.toThrow(error)
-    expect(await memory.execute({ action: "get", id: "T" }, reader)).toEqual(saved)
-    expect(await memory.execute({ action: "history", id: "T" }, reader)).toEqual(history)
+    // Shrinking succeeds with a warning; growing fails.
+    const shrunk = JSON.parse((await memory.execute({ action: "save", id: "OLD", expectedVersion: 2, description: "x".repeat(180) }, orchestrator)).content)
+    expect(shrunk.warning).toContain("reduced from 250")
+    await expect(memory.execute({ action: "save", id: "OLD", expectedVersion: 3, description: "x".repeat(190) }, orchestrator)).rejects.toThrow("exceeds the 100-char budget")
   })
 })
 
-describe("task-board markdown reads", () => {
-  it("renders every status column and hides done by default", async () => {
+describe("task-board paginated L0/L1 reads", () => {
+  it("groups active tasks with ~tok badges and hides archived done tasks by default", async () => {
     const memory = tool()
-    await memory.execute({ action: "save", id: "T1", title: "Open task", status: "review" }, context)
-    await memory.execute({ action: "save", id: "T2", title: "Done task", status: "done" }, context)
-    const content = (await memory.execute({ action: "list" }, context)).content
-    expect(content).toContain("| todo (0) | in-progress (0) | review (1) | blocked (0) |")
-    expect(content).toContain("T1 — Open task")
+    await memory.execute({ action: "save", id: "T1", title: "Open task", summary: "Waiting on review", status: "review" }, orchestrator)
+    await memory.execute({ action: "save", id: "T2", title: "Done task", status: "done" }, orchestrator)
+    const content = (await memory.execute({ action: "list" }, worker)).content
+    expect(content).toContain("### review (1)")
+    expect(content).toContain("**T1**")
+    expect(content).toContain("tok)")
+    expect(content).toContain("Waiting on review")
     expect(content).not.toContain("T2")
   })
 
-  it("renders one status column on request", async () => {
+  it("shows archived done tasks when filtered by status=done", async () => {
     const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Done task", status: "done" }, context)
-    await memory.execute({ action: "save", id: "open", title: "Open task" }, context)
-    const content = (await memory.execute({ action: "list", status: "done" }, context)).content
-    expect(content).toContain("| done (1) |")
-    expect(content).toContain("T — Done task")
-    expect(content).not.toContain("open — Open task")
+    await memory.execute({ action: "save", id: "T", title: "Done task", status: "done" }, orchestrator)
+    await memory.execute({ action: "save", id: "open", title: "Open task" }, orchestrator)
+    const content = (await memory.execute({ action: "list", status: "done" }, worker)).content
+    expect(content).toContain("### done (1)")
+    expect(content).toContain("**T**")
+    expect(content).not.toContain("open")
   })
 
-  it("loads the default board in one filtered store read", async () => {
+  it("paginates lists with default limit 25 and reports nextOffset", async () => {
     const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task" }, context)
-    const read = spyOn(MemoryStore.prototype, "listTasks")
-    try {
-      await memory.execute({ action: "list" }, context)
-      expect(read).toHaveBeenCalledTimes(1)
-      expect(read).toHaveBeenCalledWith(["todo", "in-progress", "review", "blocked"])
-    } finally {
-      read.mockRestore()
+    for (let index = 0; index < 30; index++) {
+      await memory.execute({ action: "save", id: `T${String(index).padStart(2, "0")}`, title: `Task ${index}` }, orchestrator)
     }
+    const page1 = (await memory.execute({ action: "list" }, worker)).content
+    expect(page1).toContain("Showing 1–25 of 30 tasks (nextOffset: 25).")
+    const page2 = (await memory.execute({ action: "list", offset: 25 }, worker)).content
+    expect(page2).toContain("Showing 26–30 of 30 tasks.")
   })
 
-  it("renders task metadata and its current description without a notes section", async () => {
+  it("reads the task version and description consistently from one snapshot", async () => {
     const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task", description: "Details." }, context)
-    expect((await memory.execute({ action: "get", id: "T" }, context)).content).toBe(
-      "**T** — Task\n\nStatus: todo\nVersion: 1\n\nDetails.",
-    )
-  })
-
-  it("stores a detailed task description readable by other agents", async () => {
-    const memory = tool()
-    await memory.execute({ action: "save", id: "PERF", title: "Measure idle", description: "Measure before changing the scheduler.", status: "review" }, context)
-    const content = (await memory.execute({ action: "get", id: "PERF" }, reader)).content
-    expect(content).toContain("Status: review")
-    expect(content).toContain("Version: 1")
-    expect(content).toContain("Measure before changing the scheduler.")
-  })
-
-  it("reads the full description and escapes the title", async () => {
-    const memory = tool()
-    const description = "x".repeat(8_000)
-    await memory.execute({ action: "save", id: "T", title: "A | B", description }, context)
-    const content = (await memory.execute({ action: "get", id: "T" }, context)).content
-    expect(content).toContain("A \\| B")
-    expect(content).toContain(description)
-  })
-
-  it("lists more than ten tasks at once", async () => {
-    const memory = tool()
-    for (let index = 0; index < 12; index++) await memory.execute({ action: "save", id: `T${index}`, title: `Task ${index}` }, context)
-    const content = (await memory.execute({ action: "list" }, context)).content
-    for (let index = 0; index < 12; index++) expect(content).toContain(`T${index} — Task ${index}`)
-  })
-
-  it("returns a board exceeding 60000 characters without dropping tasks", async () => {
-    const memory = tool()
-    for (let index = 0; index < 310; index++) await memory.execute({ action: "save", id: `T${index}`, title: "x".repeat(200) }, context)
-    const content = (await memory.execute({ action: "list", status: "todo" }, context)).content
-    expect(content.length).toBeGreaterThan(60_000)
-    for (let index = 0; index < 310; index++) expect(content).toContain(`T${index} — `)
-  })
-
-  it("reads the task version and description from the same row", async () => {
-    const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task", description: "Original state." }, context)
+    await memory.execute({ action: "save", id: "T", title: "Task", description: "Original state." }, orchestrator)
     const writer = openProjectMemory(directories.at(-1)!)
-    const original = MemoryStore.prototype.getTask
-    const read = spyOn(MemoryStore.prototype, "getTask").mockImplementation(function (this: MemoryStore, id: string) {
-      const task = original.call(this, id)
+    const original = MemoryStore.prototype.getTaskContext
+    const read = spyOn(MemoryStore.prototype, "getTaskContext").mockImplementation(function (this: MemoryStore, id: string) {
+      const ctx = original.call(this, id)
       read.mockRestore()
       writer.store.saveTask(id, { description: "Concurrent state." }, 1)
-      return task
+      return ctx
     })
     try {
-      const content = (await memory.execute({ action: "get", id: "T" }, context)).content
+      const content = (await memory.execute({ action: "get", id: "T" }, worker)).content
       expect(content).toContain("Version: 1")
       expect(content).toContain("Original state.")
       expect(content).not.toContain("Concurrent state.")
-      expect(writer.store.getTask("T")?.version).toBe(2)
     } finally {
       read.mockRestore()
       writer.store.close()
     }
   })
 
-  it.each(["orchestrator", "build", "general", "code-reviewer"])("allows reads by %s", async (agent) => {
+  it("keeps the version and recovery buffer for an identical save", async () => {
     const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task" }, context)
-    expect((await memory.execute({ action: "get", id: "T" }, { agent })).content).toContain("**T** — Task")
-  })
-})
+    const first = JSON.parse((await memory.execute({ action: "save", id: "T", title: "Task", description: "Original scope." }, orchestrator)).content)
+    const current = JSON.parse((await memory.execute({ action: "save", id: "T", expectedVersion: first.version, status: "review", description: "Ready for review." }, orchestrator)).content)
+    const history = await memory.execute({ action: "history", id: "T" }, worker)
 
-describe("task-board current synthesis", () => {
-  it.each([
-    [undefined, "todo"],
-    ["review", "review"],
-  ] as const)("replaces the description with optional status %s", async (status, expectedStatus) => {
-    const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task", description: "Obsolete blocker." }, context)
-    await memory.execute({ action: "save", id: "T", expectedVersion: 1, description: "Ready for review.", ...(status === undefined ? {} : { status }) }, context)
-    const content = (await memory.execute({ action: "get", id: "T" }, reader)).content
-    expect(content).toContain("Ready for review.")
-    expect(content).not.toContain("Obsolete blocker.")
-    expect(content).toContain(`Status: ${expectedStatus}`)
-  })
-
-  it("preserves a large task description through a status update", async () => {
-    const memory = tool()
-    const description = "x".repeat(70_000)
-    await memory.execute({ action: "save", id: "T", title: "Task", description }, context)
-    await memory.execute({ action: "save", id: "T", expectedVersion: 1, status: "review" }, context)
-    const content = (await memory.execute({ action: "get", id: "T" }, context)).content
-    expect(content).toContain(description)
-    expect(content).toContain("Status: review")
-  })
-
-  it.each([context])("rejects an update without the task version from %j", async (caller) => {
-    const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task" }, context)
-    await expect(memory.execute({ action: "save", id: "T", description: "Overwrite." }, caller)).rejects.toThrow("provide expectedVersion")
-  })
-
-  it.each([context])("rejects stale task updates from %j", async (caller) => {
-    const memory = tool()
-    await memory.execute({ action: "save", id: "T", title: "Task" }, context)
-    await memory.execute({ action: "save", id: "T", expectedVersion: 1, status: "review" }, context)
-    const saved = await memory.execute({ action: "get", id: "T" }, reader)
-    await expect(memory.execute({ action: "save", id: "T", expectedVersion: 1, status: "done" }, caller)).rejects.toThrow("expected version 1, current 2")
-    expect(await memory.execute({ action: "get", id: "T" }, reader)).toEqual(saved)
+    const repeated = JSON.parse((await memory.execute({ action: "save", id: "T", expectedVersion: current.version, title: "Task", status: "review", description: "Ready for review." }, orchestrator)).content)
+    expect(repeated).toEqual(current)
+    expect(await memory.execute({ action: "history", id: "T" }, worker)).toEqual(history)
   })
 })

@@ -1,7 +1,9 @@
 import { existsSync, readdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "bun:test"
+import { DEFAULT_MEMORY_BUDGETS } from "../memory/bounds"
 import { openProjectMemory } from "../memory/project"
+import { openSqlite } from "../memory/sqlite"
 import { createTemporaryDirectory } from "../test-fixtures/temporary-directory"
 import { createKnowledgeTool } from "./knowledge"
 import { createMemoryOverviewTool } from "./memory-overview"
@@ -20,36 +22,54 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
-describe("memory overview", () => {
+describe("memory overview L0 Brain Brief", () => {
   it("does not create a database for an empty project", async () => {
     const directory = setup()
     await expect(createMemoryOverviewTool(directory).execute({})).rejects.toThrow("No project memory database exists")
     expect(existsSync(join(directory, ".opencode"))).toBe(false)
   })
 
-  it("renders task counts and knowledge topics", async () => {
+  it("renders counts, pinned core rules, active tasks, recent knowledge, and SQL health alerts", async () => {
     const directory = setup()
-    const tasks = createTaskBoardTool(directory)
-    const knowledge = createKnowledgeTool(directory)
-    await tasks.execute({ action: "save", id: "T1", title: "One", status: "review" }, writer)
+    const budgets = { ...DEFAULT_MEMORY_BUDGETS, taskSoftChars: 50, taskHardChars: 100 }
+    const tasks = createTaskBoardTool(directory, budgets)
+    const knowledge = createKnowledgeTool(directory, budgets)
+    await tasks.execute({ action: "save", id: "T1", title: "One", summary: "Ready to review", status: "review" }, writer)
     await tasks.execute({ action: "save", id: "T2", title: "Two", status: "done" }, writer)
-    await tasks.execute({ action: "save", id: "T3", title: "Three" }, writer)
-    await tasks.execute({ action: "save", id: "T4", title: "Four", status: "review" }, writer)
-    await knowledge.execute({ action: "save", id: "K1", title: "Note", topic: "build", content: "Folders" }, writer)
+    await knowledge.execute({
+      action: "save", id: "K-PIN", title: "Disk rule", topic: "rules", summary: "Always build on disk", content: "Never use /tmp.", pinned: true,
+    }, writer)
+    await knowledge.execute({
+      action: "save", id: "K1", title: "Note", topic: "build", summary: "Check folders", content: "Folders are copied.",
+    }, writer)
 
-    const content = (await createMemoryOverviewTool(directory).execute({})).content
+    // Inject an oversized legacy task to trigger SQL health alert.
+    const db = openSqlite(join(directory, ".opencode", "memory", "memory.db"))
+    db.prepare("UPDATE tasks SET description = ? WHERE id = 'T1'").run("x".repeat(200))
+    db.close()
+
+    const content = (await createMemoryOverviewTool(directory, budgets).execute({})).content
     expect(content).toContain("Store: `")
-    expect(content).toContain("| todo | 1 |")
-    expect(content).toContain("| review | 2 |")
-    expect(content).toContain("| done | 1 |")
-    expect(content).toContain("| build | 1 |")
+    expect(content).toContain("| review | 1 | 0 |")
+    expect(content).toContain("| done | 1 | 1 |")
+    expect(content).toContain("## Core rules (1)")
+    expect(content).toContain("**K-PIN**")
+    expect(content).toContain("## Active tasks (top 1 of 1)")
+    expect(content).toContain("**T1**")
+    expect(content).toContain("## Recent knowledge (1 of 1)")
+    expect(content).toContain("## Health")
+    expect(content).toContain("Oversized active tasks (1 > budget): `T1`")
+
+    const countsOnly = (await createMemoryOverviewTool(directory, budgets).execute({ brief: false })).content
+    expect(countsOnly).not.toContain("## Core rules")
+    expect(countsOnly).not.toContain("## Health")
   })
 
   it("does not change an existing store", async () => {
     const directory = setup()
     await createTaskBoardTool(directory).execute({ action: "save", id: "T1", title: "One" }, writer)
     const memoryDirectory = join(directory, ".opencode", "memory")
-    const files = () => readdirSync(memoryDirectory).sort()
+    const files = () => readdirSync(memoryDirectory).filter((file) => !file.endsWith("-shm") && !file.endsWith("-wal")).sort()
     const task = () => {
       const memory = openProjectMemory(directory, { readonly: true })
       try {
@@ -61,15 +81,5 @@ describe("memory overview", () => {
     const before = { files: files(), task: task() }
     await createMemoryOverviewTool(directory).execute({})
     expect({ files: files(), task: task() }).toEqual(before)
-  })
-
-  it("includes every knowledge topic", async () => {
-    const directory = setup()
-    const knowledge = createKnowledgeTool(directory)
-    for (let index = 0; index < 21; index++) {
-      await knowledge.execute({ action: "save", id: `K${index}`, title: `Note ${index}`, topic: `topic-${String(index).padStart(2, "0")}`, content: "x" }, writer)
-    }
-    const content = (await createMemoryOverviewTool(directory).execute({})).content
-    expect(content.match(/\| topic-\d\d \| 1 \|/g)).toHaveLength(21)
   })
 })

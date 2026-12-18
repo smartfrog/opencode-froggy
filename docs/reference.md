@@ -23,15 +23,15 @@ Detailed reference for commands, skills, and utility tools. For system behavior,
 | `/gh-create-pr` | Commit, push, and create a GitHub pull request | `build` |
 | `/knowledge [list\|search\|get] ...` | Browse or search project knowledge without modifying it | - |
 | `/linear-stale-check` | Review open Linear issues for the configured team and report whether they are likely active, uncertain, or obsolete | `plan` |
-| `/memory` | Show task counts by status and knowledge topics with totals | - |
-| `/memory-review` | Review all project knowledge and propose corrections, merges or removals for user validation | `memory-reviewer` |
+| `/memory` | Show L0 Brain Brief: task/knowledge counts, pinned rules, active tasks, recent knowledge triggers and SQL health | - |
+| `/memory-review` | Audit memory health and knowledge, and propose cleanup for user validation | `memory-reviewer` |
 | `/release` | Prepare and execute a release with explicit confirmation | - |
 | `/review-changes` | Review uncommitted changes (staged, unstaged, untracked) | `code-reviewer` |
 | `/review-pr <source> <target>` | Review diff from source branch into target branch | `code-reviewer` |
 | `/send-to [agent] <message>` | Continue a child session using the native `subagent` tool | - |
 | `/session-context [limit]` | Analyze context usage for recent sessions | - |
 | `/simplify-changes` | Simplify uncommitted changes (staged, unstaged, untracked) | `code-simplifier` |
-| `/task-board [list <status>\|done\|get <ID>]` | Show tasks as status columns without `done`, filter one status, or show one task | - |
+| `/task-board [list <status>\|done\|search <text>\|events <ID>\|get <ID>]` | Show active tasks (paginated), search tasks/checkpoints, inspect cold events, or show one task | - |
 | `/tests-coverage` | Run the full test suite with coverage report and suggest fixes for failures | `build` |
 
 ### /diff-summary
@@ -56,53 +56,21 @@ Shows stats overview, commits, files changed, and full diff between branches.
 
 ### /memory-review
 
-Runs an on-demand global knowledge review in a read-only `memory-reviewer` child session. It uses the
-read-only `memory-review` inventory, then reads all entries with `knowledge list/get`.
-The result is a coverage summary and reasoned proposals, not applied changes. The user must
-validate proposals before a separate manager pass can apply them. Tasks are read only for
-context or reference checks. Tool-level identity checks reject reviewer mutations; it cannot
-create backups or delegate. See [Project memory](memory.md#on-demand-global-review).
+Runs an on-demand memory health and knowledge audit in a read-only `memory-reviewer` child session. Page 0 of `memory-review` returns the zero-token SQL `health` report (oversized records, stale active tasks, backup stats) alongside topic counts so the reviewer prioritizes real drift first. Nothing is modified until the user approves proposals for a separate `memory-manager` pass. See [Project memory](memory.md#recovery-history-backups--on-demand-review).
 
 ### /memory, /task-board, /knowledge
 
 Read-only inspection commands. Each calls one tool and returns its Markdown output unchanged:
 the tool formats, the model only relays. They never save or remove memory and never create
-or upgrade a missing store.
+or upgrade a store.
 
-- `/memory` reports the store path, task counts by status and a knowledge topic inventory through
-  the read-only `memory-overview` tool.
-- `/task-board` shows every task except `done` as columns in the order `todo`, `in-progress`,
-  `review`, `blocked`, with `ID — Title` cells; `list <status>` filters (including `done`, also
-  available as bare `done`), and `get <ID>` shows one task's current description and version.
-- `/knowledge` lists topics, lists or searches entries, and `get <ID>` shows one entry.
+- `/memory` returns the L0 **Brain Brief** (<1.2k tokens) via `memory-overview`: counts (including archived `done`), pinned core rules, top 10 active tasks, knowledge topics, recent knowledge triggers with `~tok` badges, and SQL health alerts.
+- `/task-board` lists active tasks grouped by status (paginated, default 25, excluding archived `done`); supports `list <status>`, `done`, `search <text>` (FTS5 across tasks and cold events), `events <ID>` (paginated checkpoint log), and `get <ID>`.
+- `/knowledge` lists topics, lists or searches active entries (paginated with `summary` and `~tok` sizes), and `get <ID>` shows one entry.
 
-Use `/memory-review` when the goal is to assess and propose changes, not merely to consult memory.
+Coordinators (`orchestrator`, `product-owner`, `build`) and `memory-manager` write `task-board` directly (`save`, `edit`, `log`, `restore`) and run `memory-backup` (which prunes older manual `.bak` files beyond `keep`, default 3). `memory-manager` curates `knowledge` on demand (or coordinators too if `options.memory.directKnowledgeWrites: true`). Workers remain read-only and do not receive `memory-backup` or `memory-review` in their tool catalog.
 
-The experimental `memory-consolidation` tool is separate: `status` reads the current pass and
-pending scope; a coordinator may `start` due work or `cancel` a blocked pass. Only its admitted
-fresh manager may `include` existing dependencies, `ack` verified versions or `finish`.
-Ordinary manager handbacks automatically check the threshold of 30 useful mutations. See
-[Targeted consolidation](memory.md#experimental-consolidation-every-30-useful-mutations).
-
-Schema 4-to-5 activation is automatic at plugin startup, with a verified backup and no record
-write. There is no migration tool. Missing stores remain missing; unsupported schemas or
-activation failures stop plugin initialization without silently changing records.
-
-The underlying record tools also support `get` with `offset`, `limit` and a continuation
-`version`, plus `history` (current + one previous version, or last saved content and a removal
-token for deleted knowledge) and manager-only `restore`. Older versions are automatically
-discarded. `memory-backup` creates a verified
-standalone local backup without changing current records. These capabilities are accessed
-through tools rather than additional slash-command arguments. See
-[Recovery history and backups](memory.md#recovery-history-and-backups).
-
-Both record tools also expose single-ID literal body `grep` (`pattern`, optional `context` 0–10,
-default 2), with current version and merged 1-based body-line context, and manager-only atomic
-exact-text `edit` (`id`, `expectedVersion`, nonempty `edits: [{oldText,newText}]`). Old text must
-match exactly once in the original body; missing, ambiguous or overlapping edits reject the batch.
-All agents may read; only memory-manager saves/edits/removes/restores task or knowledge records.
-Use save for metadata or real consolidation. These are tool actions, not new slash-command
-arguments. See [Literal grep and exact-text edit](memory.md#literal-grep-and-exact-text-edit).
+Pre-v6 databases are never auto-migrated; run `bun run scripts/migrate-memory-v6.ts [--dry-run] <project-dir>` explicitly. See [Project memory](memory.md#storage--manual-migration-v5--v6).
 
 ### /linear-stale-check
 
