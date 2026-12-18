@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.10.0
+
+- Breaking change: upgrade project memory to SQLite schema v6 ("Froggy Brain") with **manual-only migration** (`bun run scripts/migrate-memory-v6.ts [--dry-run] [--prune-backups=N] <project-dir>`); existing pre-v6 stores are never auto-migrated at startup and log an explicit upgrade notice instead
+- Breaking change: remove the automatic 30-mutation `memory-consolidation` background pass and tool (`options.memoryConsolidation` is retained as a deprecated no-op); replace reactive cleanup with proactive size budgets (`options.memory`: `taskSoftChars`/`taskHardChars`, `knowledgeSoftChars`/`knowledgeHardChars`, `maxBackups`, `directKnowledgeWrites`) and grandfathering so oversized legacy records can shrink or update metadata without growing
+- Separate four memory lifecycles in SQLite: concise L1 working state on `tasks` (with `parent_id`, L0 `summary`, structured latest-only `refs`, automatic `archived_at` on `done`, and conditional FTS5 update triggers), append-only cold `task_events` (`task-board log` in O(1), FTS5-indexed via `task-board search`, never loaded in full by `task-board get`), curated `knowledge` (L0 `summary`, `sources`, up to 15 `pinned` Core Rules, `active`/`superseded` lifecycle, and FTS5 duplicate hints), and bounded `memory_revisions`
+- Open direct `task-board` (`save`, `edit`, `log`, `restore`) and `memory-backup` writes to coordinators (`orchestrator`, `product-owner`, `build`) alongside `memory-manager`, keeping workers strictly read-only and reserving `knowledge` curation for on-demand `memory-manager` by default
+- Redesign `memory-overview` as a compact L0 Brain Brief (~1–1.5k tokens) with Core Rules, top active tasks, recent knowledge, `~tok` size badges, and a 0-token SQL `health` report (`oversized`, `stale`, backup counts); paginate `task-board list`, `task-board search`, `task-board events`, and `knowledge list` without loading full bodies in listings
+- Add backup rotation (`memory-backup` `keep`, default `3`, never pruning `pre-*.bak` migration backups), role-aware tool filtering in the `context` hook (preserving prompt caching), a static memory reminder in the `compaction` hook, and ~77% leaner memory guidance across bundled agent prompts, skills, commands, and docs
+
 ## 1.9.0
 
 - Behavior change: automatically activate existing schema 4 memory stores as schema 5 at plugin startup, with a verified backup, transactional checks and no record rewrite; unsupported older or future schemas now stop plugin initialization and require a separate migration
