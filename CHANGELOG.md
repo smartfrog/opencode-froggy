@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.9.0
+
+- Behavior change: automatically activate existing schema 4 memory stores as schema 5 at plugin startup, with a verified backup, transactional checks and no record rewrite; unsupported older or future schemas now stop plugin initialization and require a separate migration
+- Add experimental targeted consolidation after 30 useful committed mutations, enabled by default: an ordinary memory-manager handback starts a fresh manager for modified records and relevant dependencies, not a global audit; disable dispatch with the `memoryConsolidation` plugin option
+- Track pending mutations independently of bounded recovery history; bind one admitted pass to its session/token, preserve concurrent changes with version/generation acknowledgements, paginate pending scope and support explicit cancellation/recovery without automatic retry loops or counter resets
+- Add single-record literal body `grep` and guarded atomic exact-text `edit` to tasks and knowledge; reject ambiguous, overlapping or stale edits without changing records
+- Preserve versions, timestamps, recovery history and search for identical effective saves/edits; exclude reads, errors, no-ops and consolidation writes from the useful-mutation counter
+- Refine memory curation and handbacks around current decision value, substantive findings and necessary evidence/recovery references; replace obsolete state instead of accumulating repetitive histories, without inventing acceptance or closing tasks during consolidation
+
 ## 1.8.0
 
 - Behavior change: knowledge search now matches literal terms rather than arbitrary substrings; knowledge removal retains the last saved content for recovery instead of permanently erasing it
