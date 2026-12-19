@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.10.1
+
+- Fix `bun:sqlite` compatibility for `writeTask` and `logTaskEvent` under SQLite FTS5 triggers by using `RETURNING version` / `RETURNING id` instead of `.run().changes` / `.run().lastInsertRowid` (fixes `Task <id> changed; read it again` failures when saving tasks under Bun 1.3+)
+- Ships the complete Froggy Brain (SQLite schema v6) release introduced in `1.10.0` (which was not published due to the `bun:sqlite` test failure above)
+
 ## 1.10.0
 
 - Breaking change: upgrade project memory to SQLite schema v6 ("Froggy Brain") with **manual-only migration** (`bun run scripts/migrate-memory-v6.ts [--dry-run] [--prune-backups=N] <project-dir>`); existing pre-v6 stores are never auto-migrated at startup and log an explicit upgrade notice instead
