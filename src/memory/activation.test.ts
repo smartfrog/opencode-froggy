@@ -72,14 +72,18 @@ describe("manual schema v6 migration policy", () => {
   it("never auto-migrates an outdated store on inspection, read, or write", async () => {
     const { directory, path } = createV5Fixture(5)
     const bytes = readFileSync(path)
-    const files = readdirSync(join(directory, ".opencode", "memory"))
+    const persistentFiles = () =>
+      readdirSync(join(directory, ".opencode", "memory"))
+        .filter((file) => !file.endsWith("-shm") && !file.endsWith("-wal"))
+        .sort()
+    const files = persistentFiles()
 
     expect(inspectProjectMemorySchema(directory)).toEqual({ path, foundVersion: 5, expectedVersion: 6 })
     await expect(createMemoryOverviewTool(directory).execute({})).rejects.toThrow("migrate-memory-v6.ts")
     expect(() => openProjectMemory(directory)).toThrow("Automatic migration is disabled")
 
     expect(readFileSync(path)).toEqual(bytes)
-    expect(readdirSync(join(directory, ".opencode", "memory"))).toEqual(files)
+    expect(persistentFiles()).toEqual(files)
   })
 
   it("migrates v5 to v6 manually with verified backup, summary backfill, done archival, and consolidation cleanup", async () => {
@@ -143,7 +147,11 @@ describe("manual schema v6 migration policy", () => {
   it("supports --dry-run without modifying the source database", () => {
     const { directory, path } = createV5Fixture(5)
     const beforeBytes = readFileSync(path)
-    const beforeFiles = readdirSync(join(directory, ".opencode", "memory"))
+    const persistentFiles = () =>
+      readdirSync(join(directory, ".opencode", "memory"))
+        .filter((file) => !file.endsWith("-shm") && !file.endsWith("-wal"))
+        .sort()
+    const beforeFiles = persistentFiles()
 
     const report = runManualMigration({ projectDirectory: directory, dryRun: true })
     expect(report.dryRun).toBe(true)
@@ -152,7 +160,7 @@ describe("manual schema v6 migration policy", () => {
     expect(report.metrics.archivedTasks).toBe(1)
 
     expect(readFileSync(path)).toEqual(beforeBytes)
-    expect(readdirSync(join(directory, ".opencode", "memory"))).toEqual(beforeFiles)
+    expect(persistentFiles()).toEqual(beforeFiles)
   })
 
   it("refuses future schema 7 without modifying it", () => {
