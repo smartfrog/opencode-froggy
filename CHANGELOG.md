@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.10.2
+
+- Fix `src/memory/activation.test.ts` directory assertion to ignore transient SQLite `-wal`/`-shm` sidecars created under `bun:sqlite`
+- Ships the complete Froggy Brain (SQLite schema v6) release and `bun:sqlite` `RETURNING` fix from `1.10.0` / `1.10.1`
+
 ## 1.10.1
 
 - Fix `bun:sqlite` compatibility for `writeTask` and `logTaskEvent` under SQLite FTS5 triggers by using `RETURNING version` / `RETURNING id` instead of `.run().changes` / `.run().lastInsertRowid` (fixes `Task <id> changed; read it again` failures when saving tasks under Bun 1.3+)
