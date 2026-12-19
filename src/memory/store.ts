@@ -699,13 +699,15 @@ export class MemoryStore {
           SET parent_id = ?, title = ?, summary = ?, status = ?, description = ?, refs = ?,
               version = ?, updated_at = ?, archived_at = ?
           WHERE id = ? AND version = ?
-        `).run(parentId, title, summary, status, description, refsJson, version, now, archivedAt, id, current.version)
+          RETURNING version
+        `).get(parentId, title, summary, status, description, refsJson, version, now, archivedAt, id, current.version)
       : this.database.prepare(`
           INSERT INTO tasks (id, parent_id, title, summary, status, description, refs, version, created_at, updated_at, archived_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(id, parentId, title, summary, status, description, refsJson, version, now, now, archivedAt)
+          RETURNING version
+        `).get(id, parentId, title, summary, status, description, refsJson, version, now, now, archivedAt)
 
-    if (Number(result.changes) !== 1) throw new Error(`Task ${id} changed; read it again`)
+    if (!result) throw new Error(`Task ${id} changed; read it again`)
     this.recordRevision("task", id, "save")
     return {
       id,
@@ -730,9 +732,11 @@ export class MemoryStore {
       const inserted = this.database.prepare(`
         INSERT INTO task_events (task_id, kind, summary, sha, session_id, evidence_path, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(id, kind, summary, sha, sessionId, evidencePath, now)
+        RETURNING id
+      `).get(id, kind, summary, sha, sessionId, evidencePath, now)
+      if (!inserted) throw new Error(`Failed to log event for task: ${id}`)
       this.database.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(now, id)
-      return { id: Number(inserted.lastInsertRowid), taskId: id, kind, createdAt: now }
+      return { id: Number(asRecord(inserted).id), taskId: id, kind, createdAt: now }
     })
   }
 
