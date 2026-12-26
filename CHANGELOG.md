@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.11.0
+
+- Breaking change: remove `start-orchestrator-loop`, `stop-orchestrator-loop`, and `orchestrator-status` tools along with the plugin-managed timer scheduler, diagnostics storage, inbox polling bridge, and `session.deleted` subscription; migrate `orchestrator` periodic coordination guidance and documentation to OpenCode's native Automations (`every`/`cron` triggers, `expires` safety bound, `/automation` and Automations Workbench)
+
 ## 1.10.2
 
 - Fix `src/memory/activation.test.ts` directory assertion to ignore transient SQLite `-wal`/`-shm` sidecars created under `bun:sqlite`
