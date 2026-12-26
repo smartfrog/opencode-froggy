@@ -14,7 +14,6 @@ type RegisteredTool = {
   name: string
   execute(input: unknown, context: unknown): Promise<{ content: string }>
 }
-type SessionEvent = { type: string; data: { sessionID: string; parentID?: string; title?: string } }
 type ContextDraft = {
   agent?: string
   system: { type: "text"; text: string }[]
@@ -25,7 +24,7 @@ const originalConfigHome = process.env.XDG_CONFIG_HOME
 const directories: string[] = []
 const cleanups: Plugin.Cleanup[] = []
 
-function fixture(events: SessionEvent[] = [], options: Record<string, unknown> = {}) {
+function fixture(options: Record<string, unknown> = {}) {
   const directory = createTemporaryDirectory("froggy-plugin-")
   directories.push(directory)
   process.env.XDG_CONFIG_HOME = join(directory, "config")
@@ -39,9 +38,7 @@ function fixture(events: SessionEvent[] = [], options: Record<string, unknown> =
   const getSession = mock(async (): Promise<unknown> => { throw Object.assign(new Error("Session removed"), { _tag: "SessionNotFoundError" }) })
   const createSession = mock(async () => ({ id: "ses-child" }))
   const prompt = mock(async () => ({ id: "msg-child" }))
-  const remove = mock(async (_key: string) => {})
-  let finishEvents!: () => void
-  const eventsFinished = new Promise<void>((resolve) => { finishEvents = resolve })
+  const subscribe = mock(async function* () {})
   const context = {
     location: { directory, project: { id: "project-test", canonical: directory } },
     options,
@@ -83,16 +80,10 @@ function fixture(events: SessionEvent[] = [], options: Record<string, unknown> =
         return registration
       },
     },
-    storage: { scan: async () => ({ entries: [] }), remove },
-    event: {
-      async *subscribe() {
-        for (const event of events) yield event
-        finishEvents()
-      },
-    },
+    event: { subscribe },
   }
   return {
-    directory, tools, agents, skills, sessionHooks, toolHook, command, remove, eventsFinished, getSession, createSession, prompt,
+    directory, tools, agents, skills, sessionHooks, toolHook, command, subscribe, getSession, createSession, prompt,
     async start() {
       const cleanup = await plugin.setup(context as unknown as Plugin.Context)
       if (cleanup) cleanups.push(cleanup)
@@ -109,13 +100,12 @@ afterEach(async () => {
 })
 
 describe("plugin setup", () => {
-  it("registers the v6 memory and utility tools without retired memory-consolidation", async () => {
+  it("registers the v6 memory and utility tools without retired consolidation or orchestrator loop tools", async () => {
     const state = fixture()
     await state.start()
     expect([...state.tools.keys()].sort()).toEqual([
       "agent-promote", "gitingest", "knowledge", "list-child-sessions", "memory-backup", "memory-overview",
-      "memory-review", "orchestrator-status", "pdf-to-markdown", "session-context",
-      "start-orchestrator-loop", "stop-orchestrator-loop", "task-board",
+      "memory-review", "pdf-to-markdown", "session-context", "task-board",
     ])
   })
 
@@ -126,7 +116,7 @@ describe("plugin setup", () => {
   })
 
   it.each(["global", "project"] as const)("ignores legacy %s hook configuration", async (scope) => {
-    const state = fixture([{ type: "session.idle", data: { sessionID: "ses-root" } }])
+    const state = fixture()
     const hookDirectory = scope === "global"
       ? join(state.directory, "config", "opencode", "hook")
       : join(state.directory, ".opencode", "hook")
@@ -139,7 +129,7 @@ hooks:
 ---
 `)
     await state.start()
-    await state.eventsFinished
+    expect(state.subscribe).not.toHaveBeenCalled()
     expect(state.command).not.toHaveBeenCalled()
   })
 
@@ -246,7 +236,7 @@ hooks:
   })
 
   it("tolerates deprecated options.memoryConsolidation and applies options.memory budgets", async () => {
-    const state = fixture([], { memoryConsolidation: false, memory: { maxTaskChars: 500, directKnowledgeWrites: true } })
+    const state = fixture({ memoryConsolidation: false, memory: { maxTaskChars: 500, directKnowledgeWrites: true } })
     await state.start()
     await expect(state.tools.get("task-board")!.execute({
       action: "save", id: "BIG", title: "Big", description: "x".repeat(600),
@@ -258,23 +248,15 @@ hooks:
     expect(saved).toMatchObject({ id: "K", created: true })
   })
 
-  it("does not dispatch background consolidation on session.idle", async () => {
-    const state = fixture([{ type: "session.idle", data: { sessionID: "ses-writer" } }])
+  it("does not subscribe to session events or dispatch background consolidation", async () => {
+    const state = fixture()
     state.getSession.mockResolvedValue({ projectID: "project-test", agent: "memory-manager" })
     const { store } = openProjectMemory(state.directory)
     for (let index = 0; index < 35; index++) store.saveTask(`T${index}`, { title: `Task ${index}` })
     store.close()
     await state.start()
-    await state.eventsFinished
+    expect(state.subscribe).not.toHaveBeenCalled()
     expect(state.createSession).not.toHaveBeenCalled()
     expect(state.prompt).not.toHaveBeenCalled()
-  })
-
-  it("still clears coordination state for a deleted session", async () => {
-    const state = fixture([{ type: "session.deleted", data: { sessionID: "ses-child" } }])
-    await state.start()
-    await state.eventsFinished
-    expect(state.remove).toHaveBeenCalledWith("orchestrator-loop/ses-child")
-    expect(state.remove).toHaveBeenCalledWith("orchestrator-diagnostics/ses-child")
   })
 })

@@ -194,43 +194,47 @@ Unknown ownership, unknown activity, failed preservation, or unsafe removal beha
 
 ## Coordination loop
 
-For sustained work, `start-orchestrator-loop` enables a persistent reminder loop for the current root orchestrator session. The default interval is ten minutes.
+For sustained background work, the root `orchestrator` session can schedule periodic reminders using **OpenCode's native Automations** (OpenCode v2.4+, enabled by default) rather than plugin-managed timers.
 
 ```mermaid
 sequenceDiagram
-    participant Timer as Scheduler
+    participant Auto as OpenCode Automation
     participant O as Orchestrator
     participant W as Workers
     participant T as Task board
     participant M as Memory manager
-    Timer->>O: Short coordination reminder
+    Auto->>O: Short coordination check prompt
     O->>W: Inspect activity and results
     W-->>O: Evidence, blockers, next facts
     opt Changed operational state
-        O->>M: IDs, intended task changes and evidence
-        M->>T: Guarded task write and verify
-        M-->>O: Compact IDs, versions and outcome
+        O->>T: Direct task-board save/edit/log
+        T-->>O: Updated task version or event receipt
     end
-    opt Useful knowledge
-        O->>M: Delegate one bounded memory pass
+    opt Durable knowledge worth keeping
+        O->>M: Delegate one bounded knowledge pass
         M-->>O: Compact result and versions, or No change
     end
     O->>O: Choose next useful action
 ```
 
-The reminder asks the orchestrator to:
+Recommended setup for the orchestrator:
 
-- inspect current worker and background activity;
-- reconcile results, reviews, and blockers;
-- send changed task state to memory-manager; group useful knowledge candidates when justified;
-- release eligible workspaces;
-- advance the next useful action without waiting for another user prompt.
+- check `automation_list` for the current session before creating one, and update an existing automation with `automation_update` rather than stacking duplicates;
+- use a short name (e.g., `orchestrator-coordination`), an interval trigger such as `{ type: "every", every: "10 minutes" }` (or a `cron` trigger when useful), and an explicit `expires` safety bound (e.g., `"in 8 hours"`);
+- send a concise `prompt` action targeting the current session that asks to:
+  - inspect current worker and background activity;
+  - reconcile results, reviews, and blockers in `task-board` (and delegate durable `knowledge` curation to `memory-manager` only when justified);
+  - release eligible workspaces;
+  - advance the next useful action without waiting for another user prompt.
 
-The reminder does not fetch or inject child inventories, repeat the stored objective, or automatically remove workspaces. It does not prove that work progressed. Delivery happens at a step boundary and may be delayed by a running model request or tool.
+Because scheduling is owned by OpenCode, you can inspect, pause, resume, edit, run now, or delete active coordination reminders directly via `/automation`, the session Details panel, or the Automations Workbench.
 
-Use `orchestrator-status` when loop state or delivery is uncertain. It reports stored settings, the local scheduler, pending reminders, and delivery diagnostics without waking execution. A successful wake request is not proof that the reminder was processed.
+Keep these native behaviors in mind:
 
-Stop the loop when the objective is achieved or the user asks. Stopping cancels pending reminders; already delivered reminders and running worker tasks are not interrupted.
+- A `fired` outcome only records that the prompt was enqueued — it does not prove that work progressed.
+- Prompt automations target the session regardless of the currently selected agent and enqueue while the session is busy; coalesce multiple queued reminders into a single pass, and pause or delete the automation if orchestration is no longer active.
+- Deleting a session in OpenCode does **not** delete its automations. Delete the automation with `automation_delete` (or via `/automation`) when the objective is achieved, before deleting the session, or when the user asks to stop reminders; `expires` acts as a fallback safety bound.
+- If `"automations": false` is configured (or on OpenCode `< 2.4.0`), the orchestrator continues coordinating via native background subagent completion notifications without polling loops.
 
 ## Model configuration
 

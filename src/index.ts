@@ -9,7 +9,6 @@ import {
   pdfToMarkdownTool,
   createListChildSessionsTool,
   createSessionContextTool,
-  createOrchestratorLoopTools,
   createTaskBoardTool,
   createKnowledgeTool,
   createMemoryBackupTool,
@@ -21,7 +20,6 @@ import { buildSkillActivationBlock } from "./skill-activation"
 import { installBundledFiles } from "./command-installer"
 import { applyAgents, createAgentModes } from "./agent-runtime"
 import { migrateAgentCopies } from "./agent-migration"
-import { createOrchestratorLoop } from "./orchestrator-loop"
 import { createOrchestratorClients } from "./orchestrator-api"
 import { createSessionContextClient } from "./session-context-api"
 import { resolveMemoryBudgets } from "./memory/bounds"
@@ -94,14 +92,7 @@ export default Plugin.define({
       }
     })
 
-    const controller = new AbortController()
     const orchestratorClients = createOrchestratorClients(ctx.session)
-    const orchestratorLoop = createOrchestratorLoop({
-      directory: ctx.location.directory,
-      storage: ctx.storage,
-      session: orchestratorClients.session,
-    })
-    const { startTool: startOrchestratorLoopTool, stopTool: stopOrchestratorLoopTool, statusTool: orchestratorStatusTool } = createOrchestratorLoopTools(orchestratorLoop)
     const listChildSessionsTool = createListChildSessionsTool(orchestratorClients.listChildren)
     const sessionContextClient = createSessionContextClient({
       readContext: (sessionID) => ctx.session.context({ sessionID }),
@@ -113,7 +104,7 @@ export default Plugin.define({
     })
     const agentPromoteTool = createAgentPromoteTool(ctx.agent, modes.set, Object.keys(agents))
 
-    // Memory is shared across worktrees; the loop above belongs to this location.
+    // Memory is shared across canonical-project worktrees.
     const tools = [
       createTaskBoardTool(ctx.location.project.canonical, memoryBudgets),
       createKnowledgeTool(ctx.location.project.canonical, memoryBudgets),
@@ -124,9 +115,6 @@ export default Plugin.define({
       pdfToMarkdownTool,
       listChildSessionsTool,
       sessionContextTool,
-      startOrchestratorLoopTool,
-      stopOrchestratorLoopTool,
-      orchestratorStatusTool,
       agentPromoteTool,
     ]
     await ctx.tool.transform((editor) => {
@@ -160,38 +148,5 @@ export default Plugin.define({
     await ctx.session.hook("compaction", (event) => {
       event.system.push({ type: "text", text: COMPACTION_MEMORY_REMINDER })
     })
-
-    void (async () => {
-      try {
-        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-          if (event.type !== "session.deleted") continue
-          const { sessionID } = event.data
-          log("[event] session.deleted", { sessionID })
-          try {
-            await orchestratorLoop.stop(sessionID)
-          } catch (error) {
-            log("[orchestrator-loop] failed to clean up deleted session", { sessionID, error: String(error) })
-          }
-        }
-      } catch (error) {
-        if ((error as { name?: string })?.name !== "AbortError") {
-          log("[event] subscription ended", { error: String(error) })
-        }
-      }
-    })()
-
-    function cleanup(): Promise<void> {
-      controller.abort()
-      return orchestratorLoop.close()
-    }
-
-    try {
-      await orchestratorLoop.restore()
-    } catch (error) {
-      await cleanup()
-      throw error
-    }
-
-    return cleanup
   },
 })

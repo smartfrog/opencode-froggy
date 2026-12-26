@@ -22,7 +22,7 @@ describe("orchestration recovery across processes", () => {
     })) as Record<string, unknown>
   }
 
-  it("recovers assignment and cadence from disk in a fresh process", () => {
+  it("recovers assignment and workspace from disk in a fresh process", () => {
     const prepared = run("prepare")
 
     const recovered = run("recover")
@@ -35,10 +35,6 @@ describe("orchestration recovery across processes", () => {
     })
     expect(recovered.sessionAndWorkspaceVerified).toBe(true)
     expect(recovered.taskVersion).toBe(prepared.taskVersion)
-    expect(recovered.revision).toBe(prepared.revision)
-    expect(recovered.delay).toBe(1000)
-    expect(recovered.admitted).toBe(1)
-    expect(recovered.woken).toBe(1)
   })
 
   it("rolls back an interrupted SQLite write and allows subsequent updates", () => {

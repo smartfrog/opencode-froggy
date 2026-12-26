@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { asRecord } from "./record"
-import { type LoopSessionClient } from "./orchestrator-loop"
 
 const execFileAsync = promisify(execFile)
 
-export type OpenCodeRequest = (method: "get" | "delete", path: string) => Promise<unknown>
+export type OpenCodeRequest = (method: "get", path: string) => Promise<unknown>
+
+export interface NativeSessionReader {
+  get(input: { sessionID: string }): Promise<unknown>
+}
 
 export interface ChildSessionInfo {
   id: string
@@ -55,12 +58,10 @@ function timestamp(value: unknown): number {
 }
 
 export function createOrchestratorClients(
-  native: Pick<LoopSessionClient, "get" | "synthetic">,
+  native: NativeSessionReader,
   request: OpenCodeRequest = requestOpenCodeAPI,
 ) {
   const sessionPath = (id: string) => `/api/session/${encodeURIComponent(id)}`
-  const inboxPath = (input: { sessionID: string; inboxID: string }) =>
-    `${sessionPath(input.sessionID)}/inbox/${encodeURIComponent(input.inboxID)}`
 
   async function verifySession(sessionID: string): Promise<void> {
     const host = record(await native.get({ sessionID }))
@@ -70,22 +71,6 @@ export function createOrchestratorClients(
         remote.id !== sessionID || record(remote.time).created !== created) {
       throw new Error("The opencode CLI must connect to the same OpenCode service as this plugin")
     }
-  }
-
-  const session: LoopSessionClient = {
-    get: (input) => native.get(input),
-    synthetic: (input) => native.synthetic(input),
-    inbox: {
-      async list({ sessionID }) {
-        await verifySession(sessionID)
-        return readAPIItems(await request("get", `${sessionPath(sessionID)}/inbox`)).map((item) => ({
-          id: text(item.id), type: text(item.type), payload: record(item.payload),
-        }))
-      },
-      async cancel(input) {
-        await request("delete", inboxPath(input))
-      },
-    },
   }
 
   async function listChildren(parentID: string): Promise<ChildSessionInfo[]> {
@@ -121,5 +106,5 @@ export function createOrchestratorClients(
     return [...children.values()].sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
   }
 
-  return { session, listChildren, verifySession }
+  return { listChildren, verifySession }
 }

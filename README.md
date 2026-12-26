@@ -26,7 +26,7 @@ Add the plugin to your OpenCode configuration:
 }
 ```
 
-Requires OpenCode V2.
+Requires OpenCode V2 (optional periodic coordination reminders use OpenCode v2.4+ native Automations).
 
 For local development, clone or copy the plugin into:
 
@@ -64,7 +64,7 @@ flowchart LR
 
 Workers return results, checks tied to an exact revision, blockers, and evidence paths. A non-trivial change set needs independent review before completion. Temporary workspaces are released only after every user, background process, branch, and recovery reference has been checked.
 
-The optional [coordination loop](docs/orchestration.md#coordination-loop) keeps sustained work moving with a short periodic reminder.
+The orchestrator can optionally schedule a [coordination loop](docs/orchestration.md#coordination-loop) using OpenCode's native Automations to keep sustained work moving.
 
 ## Project memory (Froggy Brain — Schema v6)
 
@@ -136,7 +136,6 @@ Selected command details are in [Reference](docs/reference.md#commands).
 | Domain | Tools | Guide |
 |---|---|---|
 | Memory | `memory-overview`, `task-board`, `knowledge`, `memory-review` | [Project memory](docs/memory.md) |
-| Orchestration | `start-orchestrator-loop`, `stop-orchestrator-loop`, `orchestrator-status` | [Orchestration](docs/orchestration.md#coordination-loop) |
 | Utilities | `gitingest`, `list-child-sessions`, `session-context`, `pdf-to-markdown`, `agent-promote` | [Reference](docs/reference.md#utility-tools) |
 
 Session context reports are available through `/session-context` or its tool, in Markdown only; there is no standalone CLI.

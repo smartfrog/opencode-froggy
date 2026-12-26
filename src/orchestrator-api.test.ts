@@ -4,7 +4,6 @@ import { createOrchestratorClients, type OpenCodeRequest } from "./orchestrator-
 function setup() {
   const native = {
     get: mock(async () => ({ id: "ses_parent", time: { created: 123 } })),
-    synthetic: mock(async () => ({ id: "msg_reminder" })),
   }
   const request = mock<OpenCodeRequest>()
   return { native, request, ...createOrchestratorClients(native, request) }
@@ -64,27 +63,6 @@ describe("orchestrator API bridge", () => {
     await expect(listChildren("ses_parent")).rejects.toThrow("Invalid")
   })
 
-  it("verifies the CLI is addressing the plugin's session before reading its pending reminders", async () => {
-    const { session, request } = setup()
-    request.mockResolvedValueOnce({ data: { id: "ses_parent", time: { created: 123 } } })
-    request.mockResolvedValueOnce({ data: [{ id: "msg_pending", type: "synthetic", payload: { metadata: { source: "test" } } }] })
-
-    const items = await session.inbox.list({ sessionID: "ses_parent" })
-
-    expect(request).toHaveBeenNthCalledWith(1, "get", "/api/session/ses_parent")
-    expect(request).toHaveBeenNthCalledWith(2, "get", "/api/session/ses_parent/inbox")
-    expect(items[0].id).toBe("msg_pending")
-  })
-
-  it("fails when the CLI points to a different session instead of treating the loop as deleted", async () => {
-    const { session, request } = setup()
-    request.mockResolvedValueOnce({ data: { id: "ses_parent", time: { created: 999 } } })
-
-    await expect(session.inbox.list({ sessionID: "ses_parent" })).rejects.toThrow("same OpenCode service")
-
-    expect(request).toHaveBeenCalledTimes(1)
-  })
-
   it("exposes the same service verification for session reporting", async () => {
     const { verifySession, request, native } = setup()
     request.mockResolvedValue({ data: { id: "ses_parent", time: { created: 123 } } })
@@ -112,13 +90,5 @@ describe("orchestrator API bridge", () => {
     request.mockResolvedValue({ data: { id: "ses_parent", time: { created } } })
 
     await expect(verifySession("ses_parent")).rejects.toThrow("same OpenCode service")
-  })
-
-  it("rejects malformed inbox data instead of claiming no reminders are pending", async () => {
-    const { session, request } = setup()
-    request.mockResolvedValueOnce({ data: { id: "ses_parent", time: { created: 123 } } })
-    request.mockResolvedValueOnce({ error: "Service unavailable" })
-
-    await expect(session.inbox.list({ sessionID: "ses_parent" })).rejects.toThrow("data")
   })
 })

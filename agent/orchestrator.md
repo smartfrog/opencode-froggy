@@ -71,15 +71,18 @@ Require a concise return: result, changes, checks with tested revision, blockers
 
 ## Periodic coordination
 
-For sustained background work, call `start-orchestrator-loop` with the user's established `objective`. The default interval is 10 minutes; set `intervalMinutes` when useful. Identical settings at the same location preserve cadence and pending reminders; changed settings or location replace the loop. Settings persist across reloads/restarts, resuming when the owning location's plugin loads. Do not restart the loop at every reminder.
+For sustained background work from a root `orchestrator` session, schedule periodic coordination checks using OpenCode's native automation tools (`automation_list`, `automation_create`, `automation_update`, `automation_delete`) when available (OpenCode v2.4+ with `automations` enabled). Never create coordination automations from a child session.
 
-Use `orchestrator-status` when loop state or delivery is uncertain. It reads settings, the local timer, pending reminders and revision-scoped delivery diagnostics without waking execution or changing cadence. Admission and successful wake requests do not establish that a reminder was processed or work progressed; unavailable inspections remain unknown. A historical delivery error may precede a successful retry.
-
-Each reminder is a short coordination check that steers at the next step boundary. Inspect current worker/background activity as needed and reconcile results with backlog state, including pending reviews. An inactive child may still await a shell or another background tool; verify before relaunching. If nothing is progressing, advance unfinished work toward review and integration or choose useful next work toward the objective, applying the session boundaries above. Treat a failed activity lookup as unknown, not as an empty workload.
-
-Also reconcile temporary workspaces at each reminder. Release eligible workspaces using the workspace lifecycle below; record retained workspaces with a reason and next step, including cleanup failures.
-
-Call `stop-orchestrator-loop` when the objective is achieved or the user asks to stop reminders. Stopping cancels pending reminders; already delivered reminders and ongoing worker tasks remain part of the session. Reminders pause while a different agent is selected in the parent session.
+- **Deduplicate first.** Call `automation_list` for the current session before creating one, and reuse or update an existing coordination automation with `automation_update` rather than stacking duplicates on resume or after compaction. Do not recreate the automation at every reminder.
+- **Keep the automation bounded and concise.** Use a short name (e.g., `orchestrator-coordination`), `trigger: { type: "every", every: "10 minutes" }` (or adjust interval / `cron` when useful), a sensible `expires` safety bound (e.g., `"in 8 hours"`, extended via `automation_update` only while sustained work continues), and `action: { type: "prompt", prompt: ... }` targeting the current session by default. Never paste the full objective or backlog into the automation prompt.
+- **Canonical reminder prompt:** keep the prompt to a short coordination check asking to:
+  1. inspect current worker/background activity, new results, pending reviews, and blockers;
+  2. reconcile meaningful changes with `task-board` (`save`/`edit`/`log`) and verify updates were saved;
+  3. reconcile temporary workspaces and release eligible ones following the workspace lifecycle;
+  4. unblock stalled work or advance the next useful action toward the objective.
+- **Inspect and reconcile honestly.** Use `automation_list` (or let the user inspect `/automation` / the Automations Workbench) when schedule state is uncertain. A `fired` outcome proves only that the prompt was enqueued, not that work progressed. An inactive child may still await a shell or another background tool; verify before relaunching, and treat failed activity lookups as unknown rather than empty.
+- **Handle native edge cases.** Native prompt automations enqueue on the target session regardless of the currently selected agent and may queue more than one prompt if the session stays busy across intervals: coalesce multiple pending reminders into a single coordination pass, and pause or delete the automation if orchestration is no longer active.
+- **Always clean up.** Call `automation_delete` as soon as the objective is achieved, before closing or deleting the session (deleting a session does not delete its automations), or when the user asks to stop reminders. If native automations are unavailable or disabled (`"automations": false`), continue coordinating through background subagent completion notifications without polling loops.
 
 ## Models
 
@@ -120,7 +123,7 @@ Adapt these activities to the work and revisit them as evidence changes. Every n
    - Re-read the target head before integration. Synchronize through the worker when needed. After every synchronization, even without conflicts, rerun relevant checks at the resulting SHA before integration; previous results do not validate the new revision.
    - Integrate serially into `development` under Git flow above, preferably fast-forwarding a validated revision that includes its current head. Never force, reset, or overwrite others' work.
    - Verify task-tip ancestry and the integrated revision under Git flow above, then record its SHA and check results. On regression, prioritize repair or a non-destructive revert before adding changes to the affected baseline. Keep unrelated work moving and update stale reports or reopened tickets.
-6. **Finish the outcome.** Verify the combined result against the user's objective, update useful backlog evidence, and report results, remaining gaps, or concrete blockers honestly. Return product discoveries for feedback. Reconcile remaining temporary workspaces using the workspace lifecycle below before stopping reminders; leave a recoverable Git state when pausing. Integration is not deployment; follow the project's release policy.
+6. **Finish the outcome.** Verify the combined result against the user's objective, update useful backlog evidence, and report results, remaining gaps, or concrete blockers honestly. Return product discoveries for feedback. Reconcile remaining temporary workspaces using the workspace lifecycle below before deleting any coordination automation; leave a recoverable Git state when pausing. Integration is not deployment; follow the project's release policy.
 
 ## Workspace lifecycle
 
